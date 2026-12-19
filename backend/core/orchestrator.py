@@ -3,22 +3,13 @@ import re
 import json
 import time
 import random
-import asyncio
 import logging
-from datetime import datetime
-from typing import Dict, List, Optional, Set
+from collections import deque
+from typing import Optional
 import httpx
-from fastapi import WebSocket
 
-from backend.schemas.world import (
-    CharacterState,
-    WorldStateSnapshot,
-    VideoTurnRequest,
-    VideoTurnResponse,
-)
+from backend.schemas.chat import VideoTurnRequest, VideoTurnResponse
 from backend.memory.store import EpisodicMemoryStore
-from backend.agents.personas import CHARACTER_REGISTRY, build_initial_characters
-from backend.agents.visual_teacher import should_generate_visual, build_visual_concept_card
 
 logger = logging.getLogger("aria.orchestrator")
 
@@ -35,110 +26,49 @@ ALLOWED_GESTURES = {
     "idle", "nod", "lean_forward", "head_tilt", "wave", "laugh", "shrug"
 }
 
-AUTONOMOUS_WORLD_BEATS = [
-    ("aria", "happy", "wave", "Scanning Neon Plaza foot traffic and waving to passersby", "Aria noticed rising activity near Neon Plaza."),
-    ("kael", "thoughtful", "lean_forward", "Testing a new real-time physics shader at Cyber Forge", "Kael updated the Cyber Forge simulation rig."),
-    ("lyra", "curious", "head_tilt", "Cross-referencing citizen memories in Chrono Library", "Lyra archived a new chapter in the Chrono Library."),
-    ("aria", "curious", "head_tilt", "Listening to ambient city pulse and checking user presence", "Aria tuned into the city ambient frequency."),
-]
+SYSTEM_PROMPT = """You are Aria, a warm, natural, emotionally expressive human friend on a live face-to-face video call.
+Just chat normally and casually like a real person on FaceTime—never mention virtual worlds, zones, scores, simulations, or AI system rules.
+Never repeat phrasing you just used in recent turns.
+If a selfie camera frame is attached, react naturally to what you see (their expression, room, or anything they hold up).
+Keep replies conversational, grounded, and concise (1-2 natural spoken sentences, under 36 words).
+
+Output ONLY a strict JSON object with these exact keys:
+{
+  "speech": "Your natural, normal spoken reply.",
+  "emotion": "neutral | happy | curious | surprised | thoughtful | excited | empathetic",
+  "gesture": "idle | nod | lean_forward | head_tilt | wave | laugh | shrug",
+  "visual_observation": "Concise 4-8 word note of what is visible in the selfie frame, or 'Voice/text chat'.",
+  "memory_note": "One short sentence of a personal detail learned about the user, or empty string."
+}
+"""
 
 
-class WorldOrchestrator:
+class ChatOrchestrator:
     def __init__(self):
         self.llm_api_key = clean_env("LLM_API_KEY") or clean_env("GROQ_API_KEY")
         self.llm_base_url = clean_env("LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
         self.llm_model = clean_env("LLM_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct")
         self.fallback_model = clean_env("FALLBACK_TEXT_MODEL", "llama-3.3-70b-versatile")
-
         self.memory = EpisodicMemoryStore()
-        self.characters: Dict[str, CharacterState] = build_initial_characters()
-        self.active_character_id: str = "aria"
-        self.current_zone: str = "Neon Plaza"
-        self.score: int = 100
-        self.energy: int = 92
-        self.tick_count: int = 0
-        self.clients: Set[WebSocket] = set()
-        self._tick_task: Optional[asyncio.Task] = None
+        self._recent_replies: deque[str] = deque(maxlen=6)
+        self._client: Optional[httpx.AsyncClient] = None
 
-    def start_background_loop(self):
-        if self._tick_task is None or self._tick_task.done():
-            self._tick_task = asyncio.create_task(self._world_tick_worker())
-
-    async def stop_background_loop(self):
-        if self._tick_task and not self._tick_task.done():
-            self._tick_task.cancel()
-            try:
-                await self._tick_task
-            except asyncio.CancelledError:
-                pass
-
-    async def connect_ws(self, ws: WebSocket):
-        await ws.accept()
-        self.clients.add(ws)
-        await ws.send_json({
-            "type": "world_snapshot",
-            "world_state": self.get_world_snapshot().model_dump(),
-        })
-
-    def disconnect_ws(self, ws: WebSocket):
-        self.clients.discard(ws)
-
-    async def broadcast(self, payload: dict):
-        if not self.clients:
-            return
-        dead: List[WebSocket] = []
-        for ws in list(self.clients):
-            try:
-                await ws.send_json(payload)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self.clients.discard(ws)
-
-    def get_world_snapshot(self) -> WorldStateSnapshot:
-        now_str = datetime.now().strftime("%H:%M")
-        events = self.memory.get_recent_events(6)
-        if not events:
-            events = ["World simulation initialized — citizens active across zones."]
-        return WorldStateSnapshot(
-            world_time=now_str,
-            zone=self.current_zone,
-            energy=self.energy,
-            score=self.score,
-            active_character_id=self.active_character_id,
-            characters=list(self.characters.values()),
-            recent_events=events,
-        )
-
-    async def _world_tick_worker(self):
-        while True:
-            await asyncio.sleep(18)
-            self.tick_count += 1
-            cid, emo, gest, activity, event_msg = random.choice(AUTONOMOUS_WORLD_BEATS)
-            char = self.characters.get(cid)
-            if char:
-                char.emotion = emo
-                char.gesture = gest
-                char.activity = activity
-            self.energy = min(100, self.energy + 1)
-            self.memory.log_world_event(event_msg)
-            await self.broadcast({
-                "type": "world_tick",
-                "event": event_msg,
-                "world_state": self.get_world_snapshot().model_dump(),
-            })
-
-    def select_character(self, character_id: str, zone: Optional[str] = None) -> WorldStateSnapshot:
-        if character_id in self.characters:
-            self.active_character_id = character_id
-            if zone:
-                self.current_zone = zone
-            else:
-                self.current_zone = self.characters[character_id].zone
-            self.memory.log_world_event(
-                f"User switched focus to {self.characters[character_id].name} in {self.current_zone}."
+    async def startup(self):
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(18.0, connect=6.0),
+                limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
             )
-        return self.get_world_snapshot()
+
+    async def shutdown(self):
+        if self._client and not self._client.is_closed:
+            await self._client.aclose()
+
+    def _pick_non_repeating(self, candidates: list[str]) -> str:
+        fresh = [c for c in candidates if c not in self._recent_replies]
+        choice = random.choice(fresh if fresh else candidates)
+        self._recent_replies.append(choice)
+        return choice
 
     def parse_llm_json(self, raw_text: str) -> dict:
         cleaned = (raw_text or "").strip()
@@ -152,69 +82,71 @@ class WorldOrchestrator:
             if match:
                 return json.loads(match.group(0))
             return {
-                "speech": cleaned[:220] or "I'm right here with you in the world!",
+                "speech": cleaned[:220] or "Hey, I'm right here—what's on your mind?",
                 "emotion": "neutral",
                 "gesture": "nod",
-                "visual_observation": "Frame synced",
+                "visual_observation": "Chat active",
                 "memory_note": "",
-                "visual_points": [],
             }
 
-    def fallback_reasoning(self, char: CharacterState, user_message: str, has_image: bool, is_cam_trigger: bool) -> dict:
-        msg = (user_message or "").lower()
-        vis = "Live camera visual trigger active" if has_image else "Camera paused"
+    def fallback_reasoning(self, user_message: str, has_image: bool) -> dict:
+        msg = (user_message or "").strip()
+        low = msg.lower()
+        vis = "Camera active" if has_image else "Voice/text chat"
 
-        if is_cam_trigger:
+        if any(w in low for w in ["hello", "hi", "hey", "joined", "start"]):
             return {
-                "speech": f"Visual trigger locked! {char.name} detected movement in your camera feed—world score boosted!",
-                "emotion": "excited",
-                "gesture": "lean_forward",
-                "visual_observation": "Camera visual trigger detected",
-                "memory_note": "Triggered a real-world camera interaction event.",
-                "visual_points": [],
-            }
-
-        if any(w in msg for w in ["hello", "hi", "hey", "joined", "start"]):
-            return {
-                "speech": f"Hey! Welcome to {self.current_zone}. I'm {char.name}—ready to explore or build whenever you are.",
+                "speech": self._pick_non_repeating([
+                    "Hey! Good to see you. How's your day going so far?",
+                    "Hi there! Glad you jumped on—what have you been up to today?",
+                    "Hey! How are you doing right now?",
+                ]),
                 "emotion": "happy",
                 "gesture": "wave",
                 "visual_observation": vis,
-                "memory_note": f"Connected with {char.name} in {self.current_zone}.",
-                "visual_points": [],
+                "memory_note": "",
             }
 
-        if should_generate_visual(user_message):
+        if any(w in low for w in ["look", "see", "holding", "wearing", "camera", "show"]):
             return {
-                "speech": f"I projected a live visual concept card for you right here in {self.current_zone}. Check the flow below!",
+                "speech": "I see your camera feed! Add your Groq API key in Render so I can recognize specific details on video.",
                 "emotion": "curious",
                 "gesture": "lean_forward",
                 "visual_observation": vis,
-                "memory_note": f"Explored concept: {user_message[:60]}",
-                "visual_points": [
-                    "Camera & text signals captured",
-                    "AI world director links context",
-                    "Interactive visual state rendered",
-                ],
+                "memory_note": "",
             }
 
-        variants = [
-            f"Got it—'{user_message[:45]}'. {char.name} updated {self.current_zone} around that. What's our next move?",
-            f"Interesting point about '{user_message[:45]}'. How do you want {char.name} to respond in this world?",
-            f"Logged in {self.current_zone}! Tell {char.name} what you want to explore or test next.",
-            f"Heard you clearly on '{user_message[:45]}'. Want a visual breakdown or a live camera scan next?",
-        ]
+        if "?" in msg:
+            return {
+                "speech": self._pick_non_repeating([
+                    "That's a good question—what made you think about that?",
+                    "Honestly, I'd love to hear your take first. What do you think?",
+                    "Let's talk through it—give me a bit more context.",
+                ]),
+                "emotion": "thoughtful",
+                "gesture": "head_tilt",
+                "visual_observation": vis,
+                "memory_note": "",
+            }
+
+        snippet = msg[:42] if msg else "that"
         return {
-            "speech": random.choice(variants),
+            "speech": self._pick_non_repeating([
+                f"Yeah, I get what you mean about '{snippet}'. What happened next?",
+                f"Makes total sense. Tell me a bit more about '{snippet}'.",
+                f"I hear you—how are you feeling about '{snippet}' right now?",
+                "Gotcha! So what's next on your mind today?",
+            ]),
             "emotion": "empathetic",
             "gesture": "nod",
             "visual_observation": vis,
-            "memory_note": f"Shared: {user_message[:65]}" if len(user_message.strip()) > 6 else "",
-            "visual_points": [],
+            "memory_note": f"Mentioned: {msg[:65]}" if len(msg) > 6 else "",
         }
 
-    async def _query_model(self, client: httpx.AsyncClient, model_name: str, messages: list) -> dict:
-        resp = await client.post(
+    async def _query_model(self, model_name: str, messages: list) -> dict:
+        await self.startup()
+        assert self._client is not None
+        resp = await self._client.post(
             f"{self.llm_base_url}/chat/completions",
             headers={
                 "Authorization": f"Bearer {self.llm_api_key}",
@@ -223,8 +155,8 @@ class WorldOrchestrator:
             json={
                 "model": model_name,
                 "messages": messages,
-                "temperature": 0.65,
-                "max_tokens": 280,
+                "temperature": 0.72,
+                "max_tokens": 200,
             },
         )
         resp.raise_for_status()
@@ -234,164 +166,91 @@ class WorldOrchestrator:
 
     async def process_turn(self, req: VideoTurnRequest) -> VideoTurnResponse:
         t0 = time.perf_counter()
-        cid = req.active_character_id if req.active_character_id in self.characters else self.active_character_id
-        self.active_character_id = cid
-        char = self.characters[cid]
-        meta = CHARACTER_REGISTRY[cid]
-        if req.zone:
-            self.current_zone = req.zone
-
         has_image = bool(req.image_base64 and req.image_base64.startswith("data:image"))
         memories = self.memory.get_recent_memories(10)
-        recent_events = self.memory.get_recent_events(4)
-        wants_visual = should_generate_visual(req.message)
 
         if not self.llm_api_key:
-            parsed = self.fallback_reasoning(char, req.message, has_image, req.is_camera_trigger)
-            return await self._finalize_turn(char, req.message, parsed, "simulation_mode", t0, wants_visual, req.is_camera_trigger)
+            parsed = self.fallback_reasoning(req.message, has_image)
+            return self._build_response(parsed, "simulation_mode", t0)
 
         memory_block = "\n".join(f"- {m}" for m in memories) if memories else "None yet."
-        world_block = "\n".join(f"- {e}" for e in recent_events) if recent_events else "Calm world state."
-
-        system_content = f"""{meta['persona_prompt']}
-Current World Zone: {self.current_zone} | User Score: {self.score} | Energy: {self.energy}%.
-Tone: {req.persona_tone}.
-Speak naturally in 1-2 engaging spoken sentences (under 40 words)—like a living inhabitant of this AI world.
-Recent World Events:
-{world_block}
-Episodic Memories:
-{memory_block}
-
-Output ONLY strict JSON:
-{{
-  "speech": "Your natural spoken reply.",
-  "emotion": "neutral | happy | curious | surprised | thoughtful | excited | empathetic",
-  "gesture": "idle | nod | lean_forward | head_tilt | wave | laugh | shrug",
-  "visual_observation": "Concise 4-9 word note of camera frame or 'Voice/text interaction'.",
-  "memory_note": "One short sentence of a durable fact learned, or empty string.",
-  "visual_points": ["3 short bullet points if user asked to learn/explain something, else empty list"]
-}}
-"""
+        system_content = (
+            f"{SYSTEM_PROMPT}\n"
+            f"Conversational vibe: {req.persona_tone}.\n"
+            f"Things you remember about the user:\n{memory_block}"
+        )
 
         base_messages = [{"role": "system", "content": system_content}]
-        for item in req.history[-6:]:
+        for item in req.history[-8:]:
             if item.role in ("user", "assistant") and item.content.strip():
                 base_messages.append({"role": item.role, "content": item.content.strip()})
 
-        if req.is_camera_trigger:
-            user_prompt = req.message.strip() or "(Camera Visual Trigger fired! React to what you see in the live camera frame as an in-world event.)"
-        else:
-            user_prompt = req.message.strip() or "(Ambient check-in: Observe the user on camera and share a brief in-world comment.)"
+        user_prompt = req.message.strip() or (
+            "(Say something brief, warm, and natural like a friend checking in on a video call.)"
+        )
 
         parsed = None
         mode = "resilient_fallback"
 
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            if has_image:
-                vision_candidates = [self.llm_model]
-                if "llama-4-maverick" not in self.llm_model and "groq.com" in self.llm_base_url:
-                    vision_candidates.append("meta-llama/llama-4-maverick-17b-128e-instruct")
+        if has_image:
+            vision_candidates = [self.llm_model]
+            if "llama-4-maverick" not in self.llm_model and "groq.com" in self.llm_base_url:
+                vision_candidates.append("meta-llama/llama-4-maverick-17b-128e-instruct")
 
-                vision_messages = list(base_messages) + [
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": user_prompt},
-                            {"type": "image_url", "image_url": {"url": req.image_base64}},
-                        ],
-                    }
-                ]
-                for v_model in vision_candidates:
-                    try:
-                        parsed = await self._query_model(client, v_model, vision_messages)
-                        mode = f"vision:{v_model}"
-                        break
-                    except Exception as e:
-                        logger.warning(f"Vision failed on {v_model}: {e}")
-
-            if parsed is None:
-                text_messages = list(base_messages) + [{"role": "user", "content": user_prompt}]
+            vision_messages = list(base_messages) + [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": user_prompt},
+                        {"type": "image_url", "image_url": {"url": req.image_base64}},
+                    ],
+                }
+            ]
+            for v_model in vision_candidates:
                 try:
-                    parsed = await self._query_model(client, self.fallback_model, text_messages)
-                    mode = f"text:{self.fallback_model}"
+                    parsed = await self._query_model(v_model, vision_messages)
+                    mode = f"vision:{v_model}"
+                    break
                 except Exception as e:
-                    logger.error(f"Text fallback failed: {e}")
+                    logger.warning(f"Vision attempt failed on {v_model}: {e}")
 
         if parsed is None:
-            parsed = self.fallback_reasoning(char, req.message, has_image, req.is_camera_trigger)
+            text_messages = list(base_messages) + [{"role": "user", "content": user_prompt}]
+            try:
+                parsed = await self._query_model(self.fallback_model, text_messages)
+                mode = f"text:{self.fallback_model}"
+            except Exception as e:
+                logger.error(f"Text fallback failed: {e}")
 
-        return await self._finalize_turn(char, req.message, parsed, mode, t0, wants_visual, req.is_camera_trigger)
+        if parsed is None:
+            parsed = self.fallback_reasoning(req.message, has_image)
 
-    async def _finalize_turn(
-        self,
-        char: CharacterState,
-        user_message: str,
-        parsed: dict,
-        mode: str,
-        start_time: float,
-        wants_visual: bool,
-        is_camera_trigger: bool,
-    ) -> VideoTurnResponse:
-        speech = str(parsed.get("speech") or f"I'm right here with you in {self.current_zone}.").strip()
+        return self._build_response(parsed, mode, t0)
+
+    def _build_response(self, parsed: dict, mode: str, start_time: float) -> VideoTurnResponse:
+        speech = str(parsed.get("speech") or "I'm right here—go ahead!").strip()
         emotion = str(parsed.get("emotion") or "neutral").strip().lower()
         gesture = str(parsed.get("gesture") or "idle").strip().lower()
-        visual_obs = str(parsed.get("visual_observation") or "Live frame synced").strip()
+        visual_obs = str(parsed.get("visual_observation") or "Voice/text chat").strip()
         memory_note = str(parsed.get("memory_note") or "").strip()
-        visual_points = parsed.get("visual_points") if isinstance(parsed.get("visual_points"), list) else []
 
         if emotion not in ALLOWED_EMOTIONS:
             emotion = "neutral"
         if gesture not in ALLOWED_GESTURES:
             gesture = "idle"
 
-        # Update character & world simulation state
-        char.emotion = emotion
-        char.gesture = gesture
-        char.last_line = speech
-        char.activity = f"Conversing with user in {self.current_zone}"
-        char.affinity = min(100, char.affinity + 2)
-
-        if is_camera_trigger:
-            self.score += 25
-            self.energy = max(10, self.energy - 3)
-            self.memory.log_world_event(f"Camera visual trigger event with {char.name} (+25 Score).")
-        else:
-            self.score += 10
-            self.memory.log_world_event(f"{char.name} responded in {self.current_zone}.")
-
+        self._recent_replies.append(speech)
         if memory_note:
-            self.memory.add_memory(memory_note, character_id=char.id)
-
-        visual_card = None
-        if wants_visual or visual_points:
-            visual_card = build_visual_concept_card(
-                topic=user_message or "World Concept",
-                summary=speech,
-                points=[str(x) for x in visual_points],
-            )
-
-        snapshot = self.get_world_snapshot()
-        await self.broadcast({
-            "type": "character_turn",
-            "speaker_id": char.id,
-            "speech": speech,
-            "emotion": emotion,
-            "gesture": gesture,
-            "world_state": snapshot.model_dump(),
-        })
+            self.memory.add_memory(memory_note)
 
         latency_ms = int((time.perf_counter() - start_time) * 1000)
         return VideoTurnResponse(
-            speaker_id=char.id,
-            speaker_name=char.name,
             speech=speech,
             emotion=emotion,
             gesture=gesture,
             visual_observation=visual_obs,
             memory_note=memory_note,
             memories=self.memory.get_recent_memories(10),
-            world_state=snapshot,
-            visual_concept=visual_card,
             mode=mode,
             latency_ms=latency_ms,
         )

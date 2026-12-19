@@ -1,6 +1,5 @@
 fastapi
 uvicorn[standard]
-websockets
 pydantic
 httpx
 python-dotenv
