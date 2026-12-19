@@ -47,15 +47,28 @@ let preferredVoice = null;
 let ttsCooldownUntil = 0;
 let lastSentSpeech = "";
 let lastSentAt = 0;
+let faceDetector = null;
+let trackedUserX = 0;
+let trackedUserY = 0;
+
+if ("FaceDetector" in window) {
+  try {
+    faceDetector = new window.FaceDetector({ fastMode: true, maxDetectedFaces: 1 });
+  } catch {}
+}
 
 const anim = {
   t: 0,
   emotion: "neutral",
   gesture: "idle",
   isSpeaking: false,
+  isListeningUser: false,
+  isThinking: false,
+  ackNod: 0,
   syllablePulse: 0,
   mouthOpen: 0,
   blinkTimer: 0,
+  nextBlinkAt: 160,
   isBlinking: false,
   headX: 0,
   headY: 0,
@@ -156,6 +169,27 @@ function sampleSelfieFrame() {
   return captureCanvas.toDataURL("image/jpeg", 0.65);
 }
 
+// Track user's live face position on webcam so Aria's eyes follow you naturally
+async function trackUserFaceLoop() {
+  if (callActive && camEnabled && selfieVideo.videoWidth && faceDetector) {
+    try {
+      const faces = await faceDetector.detect(selfieVideo);
+      if (faces && faces.length > 0) {
+        const box = faces[0].boundingBox;
+        const cx = (box.x + box.width * 0.5) / selfieVideo.videoWidth;
+        const cy = (box.y + box.height * 0.5) / selfieVideo.videoHeight;
+        const mirrorSign = facingMode === "user" ? -1 : 1;
+        trackedUserX = (cx - 0.5) * 6.5 * mirrorSign;
+        trackedUserY = (cy - 0.5) * 4.5;
+      }
+    } catch {}
+  } else {
+    trackedUserX *= 0.85;
+    trackedUserY *= 0.85;
+  }
+  setTimeout(trackUserFaceLoop, 220);
+}
+
 function speakText(text) {
   if (!("speechSynthesis" in window)) return;
   if (recognition) { try { recognition.stop(); } catch {} }
@@ -167,13 +201,15 @@ function speakText(text) {
 
   utter.onstart = () => {
     anim.isSpeaking = true;
+    anim.isListeningUser = false;
+    anim.isThinking = false;
     anim.syllablePulse = 1;
     listeningState.textContent = "Aria Speaking";
     listeningState.classList.remove("active");
   };
 
   utter.onboundary = () => {
-    anim.syllablePulse = 1.25;
+    anim.syllablePulse = 1.28;
   };
 
   utter.onend = () => {
@@ -210,6 +246,8 @@ async function sendTurn(userText, isAmbient = false) {
   if (!cleanUser && !isAmbient) return;
 
   isRequestInFlight = true;
+  anim.isListeningUser = false;
+  anim.isThinking = true;
   if (recognition) { try { recognition.stop(); } catch {} }
 
   liveSpeechPreview.classList.add("hidden");
@@ -237,11 +275,12 @@ async function sendTurn(userText, isAmbient = false) {
     });
     const data = await res.json();
 
+    anim.isThinking = false;
     anim.emotion = data.emotion || "neutral";
     anim.gesture = data.gesture || "idle";
     emotionLabel.textContent = anim.emotion;
     gestureLabel.textContent = anim.gesture;
-    visionBadge.textContent = `Camera: ${data.visual_observation}`;
+    visionBadge.textContent = frame ? `Camera: ${data.visual_observation}` : "Camera: Off (Text Chat)";
 
     if (data.latency_ms > 0) {
       latencyChip.classList.remove("hidden");
@@ -258,10 +297,12 @@ async function sendTurn(userText, isAmbient = false) {
       gestureLabel.textContent = "idle";
     }, 3400);
   } catch {
+    anim.isThinking = false;
     appendChatLine("assistant", "Sorry, signal glitched—say that again?");
     resumeListeningIfReady();
   } finally {
     isRequestInFlight = false;
+    anim.isThinking = false;
   }
 }
 
@@ -289,6 +330,8 @@ function initSpeechRecognition() {
 
     if (interim) {
       listeningState.textContent = "Hearing you...";
+      anim.isListeningUser = true;
+      anim.ackNod = 0.9; // Real-time acknowledgment nod while you speak
       liveSpeechPreview.textContent = `You: ${interim}...`;
       liveSpeechPreview.classList.remove("hidden");
     }
@@ -296,7 +339,6 @@ function initSpeechRecognition() {
     if (finalTranscript.trim()) {
       const clean = finalTranscript.trim();
       const now = Date.now();
-      // Deduplicate rapid double-fire from mobile speech recognition
       if (clean.toLowerCase() === lastSentSpeech.toLowerCase() && now - lastSentAt < 4000) return;
 
       const lastAi = anim.history.filter(m => m.role === "assistant").slice(-1)[0]?.content || "";
@@ -304,12 +346,14 @@ function initSpeechRecognition() {
 
       lastSentSpeech = clean;
       lastSentAt = now;
+      anim.isListeningUser = false;
       liveSpeechPreview.classList.add("hidden");
       sendTurn(clean, false);
     }
   };
 
   recognition.onend = () => {
+    anim.isListeningUser = false;
     liveSpeechPreview.classList.add("hidden");
     if (callActive && micEnabled && !anim.isSpeaking && !isRequestInFlight) {
       setTimeout(() => {
@@ -368,6 +412,8 @@ async function toggleCall() {
     callActive = false;
     micEnabled = false;
     camEnabled = false;
+    anim.isListeningUser = false;
+    anim.isThinking = false;
     clearInterval(timerInterval);
     callTimer.classList.add("hidden");
     callTimer.textContent = "00:00";
@@ -390,7 +436,7 @@ async function toggleCall() {
     flipCamBtn.disabled = true;
     listeningState.textContent = "Call Ended";
     listeningState.classList.remove("active");
-    visionBadge.textContent = "Camera: Offline";
+    visionBadge.textContent = "Camera: Off (Text Chat)";
   }
 }
 
@@ -403,6 +449,7 @@ micBtn.addEventListener("click", () => {
   if (micEnabled) {
     resumeListeningIfReady();
   } else {
+    anim.isListeningUser = false;
     if (recognition) { try { recognition.stop(); } catch {} }
     listeningState.textContent = "Mic Muted";
     listeningState.classList.remove("active");
@@ -451,6 +498,16 @@ textForm.addEventListener("submit", (e) => {
   sendTurn(val, false);
 });
 
+// Also react subtly while the user is typing in the text box
+textInput.addEventListener("input", () => {
+  if (textInput.value.trim().length > 0 && !anim.isSpeaking && !anim.isThinking) {
+    anim.isListeningUser = true;
+    anim.ackNod = 0.45;
+  } else if (!micEnabled) {
+    anim.isListeningUser = false;
+  }
+});
+
 // Memory Drawer
 memoryDrawerBtn.addEventListener("click", () => {
   loadMemories();
@@ -483,47 +540,83 @@ selfiePip.addEventListener("pointermove", (e) => {
 });
 selfiePip.addEventListener("pointerup", () => { isDraggingPip = false; });
 
-// 60FPS Expressive Virtual Human Renderer
+// 60FPS Reactionary Virtual Human Renderer (State-Driven, No Robotic Swaying)
 function renderAvatar() {
   anim.t += 0.045;
   const w = avatarCanvas.clientWidth;
   const h = avatarCanvas.clientHeight;
   ctx.clearRect(0, 0, w, h);
 
-  // Ambient Halo / Voice Pulse
-  const pulse = anim.isSpeaking ? 1 + Math.sin(anim.t * 8) * 0.06 : 1;
-  const auraColor = anim.isSpeaking ? "rgba(56, 189, 248, 0.20)" : "rgba(99, 102, 241, 0.11)";
+  // State-responsive ambient halo
+  const pulse = anim.isSpeaking ? 1 + Math.sin(anim.t * 8) * 0.05 : 1;
+  const auraColor = anim.isSpeaking
+    ? "rgba(56, 189, 248, 0.22)"
+    : anim.isListeningUser
+    ? "rgba(34, 197, 94, 0.16)"
+    : anim.isThinking
+    ? "rgba(168, 85, 247, 0.16)"
+    : "rgba(99, 102, 241, 0.09)";
   const bgGrad = ctx.createRadialGradient(w * 0.5, h * 0.42, 20, w * 0.5, h * 0.42, Math.max(w, h) * 0.55 * pulse);
   bgGrad.addColorStop(0, auraColor);
   bgGrad.addColorStop(1, "rgba(4, 7, 15, 0)");
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, w, h);
 
-  // Natural Blinking
+  // Randomized Natural Blinking (2.5s - 5.5s intervals)
   anim.blinkTimer++;
-  if (anim.blinkTimer > 175) anim.isBlinking = true;
-  if (anim.blinkTimer > 184) { anim.isBlinking = false; anim.blinkTimer = 0; }
+  if (anim.blinkTimer === anim.nextBlinkAt) anim.isBlinking = true;
+  if (anim.blinkTimer >= anim.nextBlinkAt + 8) {
+    anim.isBlinking = false;
+    anim.blinkTimer = 0;
+    anim.nextBlinkAt = Math.floor(140 + Math.random() * 180);
+  }
 
-  // Gesture & Breathing Physics
-  let targetX = Math.sin(anim.t * 0.45) * 3;
-  let targetY = Math.sin(anim.t * 0.8) * 4;
-  let targetTilt = Math.sin(anim.t * 0.35) * 0.02;
+  // Decay real-time acknowledgment nod
+  anim.ackNod *= 0.86;
+
+  // Reactionary Behavior Targets (driven by user speech, thinking, or AI speech)
+  let targetX = trackedUserX * 0.35;
+  let targetY = Math.sin(anim.t * 0.45) * 1.1; // Minimal natural breathing only
+  let targetTilt = trackedUserX * 0.008;
   let targetScale = 1.0;
+  let targetEyeX = trackedUserX;
+  let targetEyeY = trackedUserY;
 
-  if (anim.gesture === "nod") targetY += Math.sin(anim.t * 5) * 12;
+  if (anim.isThinking) {
+    // Contemplative upward-side gaze while processing LLM response
+    targetEyeX = 3.4;
+    targetEyeY = -2.4;
+    targetTilt = 0.06;
+    targetY -= 2;
+  } else if (anim.isListeningUser) {
+    // Attentive lean-in, locked eye contact, and live micro-nods as user speaks
+    targetEyeX = trackedUserX;
+    targetEyeY = trackedUserY;
+    targetScale = 1.045;
+    targetTilt = 0.035;
+    targetY += anim.ackNod * 7.5;
+  } else if (anim.isSpeaking) {
+    // Locked eye contact + syllable-driven emphasis beats
+    targetEyeX = trackedUserX;
+    targetEyeY = trackedUserY;
+    targetScale = 1.03;
+    targetY += (anim.syllablePulse - 0.75) * 6.5;
+  }
+
+  // Explicit LLM-triggered gesture overrides
+  if (anim.gesture === "nod") targetY += Math.sin(anim.t * 5.5) * 9;
   if (anim.gesture === "head_tilt") targetTilt = 0.11;
   if (anim.gesture === "lean_forward") targetScale = 1.08;
-  if (anim.gesture === "wave") targetX += Math.sin(anim.t * 3) * 7;
-  if (anim.gesture === "laugh") { targetY += Math.abs(Math.sin(anim.t * 7)) * -8; targetTilt = -0.05; }
+  if (anim.gesture === "wave") targetX += Math.sin(anim.t * 3.5) * 5;
+  if (anim.gesture === "laugh") { targetY += Math.abs(Math.sin(anim.t * 7)) * -7; targetTilt = -0.05; }
   if (anim.gesture === "shrug") { targetTilt = 0.07; targetY -= 5; }
 
-  anim.headX += (targetX - anim.headX) * 0.12;
-  anim.headY += (targetY - anim.headY) * 0.12;
-  anim.headTilt += (targetTilt - anim.headTilt) * 0.12;
-  anim.headScale += (targetScale - anim.headScale) * 0.12;
-
-  anim.eyeLookX = Math.sin(anim.t * 0.6) * 2.2;
-  anim.eyeLookY = Math.cos(anim.t * 0.5) * 1.4;
+  anim.headX += (targetX - anim.headX) * 0.14;
+  anim.headY += (targetY - anim.headY) * 0.14;
+  anim.headTilt += (targetTilt - anim.headTilt) * 0.14;
+  anim.headScale += (targetScale - anim.headScale) * 0.14;
+  anim.eyeLookX += (targetEyeX - anim.eyeLookX) * 0.18;
+  anim.eyeLookY += (targetEyeY - anim.eyeLookY) * 0.18;
 
   const baseScale = Math.min(w, h) / 480;
   ctx.save();
@@ -591,9 +684,11 @@ function renderAvatar() {
   ctx.quadraticCurveTo(20, -52, -76, -15);
   ctx.fill();
 
-  // Eyebrows
+  // Eyebrows (reactive to listening/thinking + LLM emotion)
   let browY = -26;
   let browTilt = 0;
+  if (anim.isListeningUser) { browY = -29; browTilt = -0.08; }
+  if (anim.isThinking) { browY = -28; browTilt = 0.14; }
   if (anim.emotion === "curious") { browY = -31; browTilt = -0.18; }
   if (anim.emotion === "surprised" || anim.emotion === "excited") { browY = -35; }
   if (anim.emotion === "thoughtful") { browTilt = 0.14; }
@@ -667,6 +762,13 @@ function renderAvatar() {
     ctx.fill();
     ctx.fillStyle = "#f8fafc";
     ctx.fillRect(-10, -anim.mouthOpen + 1, 20, Math.min(4, anim.mouthOpen * 0.5));
+  } else if (anim.isListeningUser) {
+    // Subtle attentive closed-lip smile while listening to user
+    ctx.strokeStyle = "#991b1b";
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.arc(0, -8, 18, 0.2 * Math.PI, 0.8 * Math.PI);
+    ctx.stroke();
   } else if (anim.emotion === "happy" || anim.emotion === "excited" || anim.gesture === "laugh") {
     ctx.strokeStyle = "#991b1b";
     ctx.lineWidth = 3.5;
@@ -709,3 +811,4 @@ initSpeechRecognition();
 checkServerStatus();
 loadMemories();
 renderAvatar();
+trackUserFaceLoop();

@@ -124,29 +124,48 @@ class ChatOrchestrator:
                     return json.loads(match.group(0))
                 except Exception:
                     pass
+            # Salvage speech/emotion/gesture even if JSON was truncated before closing brace
+            speech_match = re.search(r'"speech"\s*:\s*"((?:[^"\\]|\\.)*)"', cleaned)
+            emo_match = re.search(r'"emotion"\s*:\s*"([a-z_]+)"', cleaned)
+            gest_match = re.search(r'"gesture"\s*:\s*"([a-z_]+)"', cleaned)
+            salvaged_speech = speech_match.group(1) if speech_match else re.sub(r'[{}"\\]', "", cleaned)[:180]
             return {
-                "speech": cleaned[:220] or "Hey, I'm right here—what's on your mind?",
-                "emotion": "neutral",
-                "gesture": "nod",
+                "speech": salvaged_speech.strip() or "I'm right here—what's on your mind?",
+                "emotion": emo_match.group(1) if emo_match else "neutral",
+                "gesture": gest_match.group(1) if gest_match else "nod",
                 "visual_observation": "Chat active",
                 "memory_note": "",
             }
 
     async def _post_groq(self, api_key: str, model: str, messages: list[dict], timeout: float) -> str:
         async with httpx.AsyncClient(timeout=timeout) as c:
+            payload = {
+                "model": model,
+                "temperature": 0.7,
+                "max_tokens": 450,
+                "response_format": {"type": "json_object"},
+                "messages": messages,
+            }
             r = await c.post(
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={
                     "Authorization": f"Bearer {api_key}",
                     "Content-Type": "application/json",
                 },
-                json={
-                    "model": model,
-                    "temperature": 0.7,
-                    "max_tokens": 220,
-                    "messages": messages,
-                },
+                json=payload,
             )
+            # Retry once without response_format if a multimodal model rejects json_object
+            if r.status_code == 400 and "response_format" in r.text.lower():
+                payload.pop("response_format", None)
+                r = await c.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                )
+
             if r.is_error:
                 logger.error("Groq error: status=%s model=%s body=%s", r.status_code, model, r.text[:400])
                 self.last_api_error = f"{r.status_code} ({model}): {r.text[:140]}"
@@ -200,7 +219,7 @@ class ChatOrchestrator:
         if not api_key:
             self.last_api_error = "GROQ_API_KEY not set"
             parsed = self.fallback_reasoning(req.message, has_image)
-            return self._build_response(parsed, "simulation_mode", t0)
+            return self._build_response(parsed, "simulation_mode", t0, has_image)
 
         memory_block = "\n".join(f"- {m}" for m in memories) if memories else "None yet."
         system_content = (
@@ -221,7 +240,6 @@ class ChatOrchestrator:
         raw_reply: str | None = None
         mode = "resilient_fallback"
 
-        # 1. If camera image is attached, try configured/discovered vision models first
         if has_image:
             vision_candidates: list[str] = []
             if s.groq_vision_model:
@@ -254,7 +272,6 @@ class ChatOrchestrator:
                 except Exception:
                     continue
 
-        # 2. Text chat pipeline using Factygo's exact primary + fallback + /models discovery
         if raw_reply is None:
             text_messages = list(base_messages) + [{"role": "user", "content": user_prompt}]
             candidates: list[str] = []
@@ -295,13 +312,15 @@ class ChatOrchestrator:
         else:
             parsed = self.fallback_reasoning(req.message, has_image)
 
-        return self._build_response(parsed, mode, t0)
+        return self._build_response(parsed, mode, t0, has_image)
 
-    def _build_response(self, parsed: dict, mode: str, start_time: float) -> VideoTurnResponse:
+    def _build_response(self, parsed: dict, mode: str, start_time: float, has_image: bool) -> VideoTurnResponse:
         speech = str(parsed.get("speech") or "I'm right here—go ahead!").strip()
         emotion = str(parsed.get("emotion") or "neutral").strip().lower()
         gesture = str(parsed.get("gesture") or "idle").strip().lower()
-        visual_obs = str(parsed.get("visual_observation") or "Voice/text chat").strip()
+        visual_obs = str(parsed.get("visual_observation") or ("Camera synced" if has_image else "Voice/text chat")).strip()
+        if not has_image:
+            visual_obs = "Voice/text chat"
         memory_note = str(parsed.get("memory_note") or "").strip()
 
         if emotion not in ALLOWED_EMOTIONS:
