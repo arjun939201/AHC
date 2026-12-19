@@ -1,15 +1,14 @@
-# Aria — World-Class Face-to-Face AI Human Communicator (v4)
+# Aria — AI-Powered Personalized Living World & Human Communicator (v5)
 
-A production-ready, zero-defect, face-to-face selfie video call platform where **you (via live selfie camera + voice)** and **Aria (a real-time 2.5D expressive virtual human)** communicate naturally with live visual awareness, audio-reactive lip-sync, ambient presence, and persistent episodic memory.
+An expansionist, modular architecture upgrading the **Single-Frame AI Human Communicator (`arjun939201/AHC`)** into a living, AI-backed simulation world with autonomous citizens, WebSocket world state sync, camera visual triggers, and generative visual concept cards.
 
-## What Makes v4 World-Class & Bulletproof
-- **Zero-Mistake Configuration:** Works out of the box on Render with `GROQ_API_KEY` or `LLM_API_KEY` (automatically trims accidental quotes/whitespace), pins `PYTHON_VERSION=3.11.9`, and uses unpinned wheels in `requirements.txt` for instant builds.
-- **Resilient Multimodal Vision Pipeline:**
-  - Automatically tries your primary vision model (`meta-llama/llama-4-scout-17b-16e-instruct`), seamlessly cascades to `meta-llama/llama-4-maverick-17b-128e-instruct` or `llama-3.3-70b-versatile` if a model is temporarily busy or rate-limited, and never drops the call.
-  - Built-in client-side rate-limit guard + automatic ambient presence check-ins so Aria feels alive even during quiet moments.
-- **Studio Video Call UX (`frontend/`):**
-  - Full-bleed mobile & desktop glassmorphic call stage with live call timer, audio activity visualizer ring around Aria, draggable Picture-in-Picture (PiP) selfie camera preview, front/rear camera flip, voice barge-in interruption, and natural voice selection.
-  - Persistent SQLite episodic memory (`data/memory.db`) with a slide-over memory inspector and one-tap reset.
+## Architecture Overview
+- `backend/core/orchestrator.py` — **World Director** coordinating multimodal turns, WebSocket broadcasts, and an autonomous 18-second background simulation tick.
+- `backend/agents/personas.py` — Multi-citizen roster (**Aria** in Neon Plaza, **Kael** in Cyber Forge, **Lyra** in Chrono Library) with persistent affinity, zones, and states.
+- `backend/agents/visual_teacher.py` — Generative visual concept card engine that renders interactive SVG flow diagrams whenever the user asks to learn or visualize a concept.
+- `backend/memory/store.py` — SQLite episodic memory & live world event log (`data/memory.db`).
+- `backend/schemas/world.py` — Strict Pydantic schemas for character states, world snapshots, visual concept cards, and multimodal turns.
+- `frontend/` — Real-time 60FPS expressive avatar stage, citizen switcher, draggable selfie camera PiP with motion-based visual trigger mode, and live world feed drawer.
 
 ## Quick Deploy on Render (`arjun939201/AHC`)
 1. Extract this zip and upload all files to the root of your GitHub repository.

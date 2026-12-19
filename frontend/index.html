@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Aria — Live Face-to-Face AI Video Call</title>
+  <title>Aria — AI-Powered Living World & Human Communicator</title>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
@@ -12,17 +12,25 @@
     <header class="hud-top">
       <div class="brand-chip">
         <span id="liveDot" class="dot offline"></span>
-        <span class="brand-name">Aria</span>
+        <span class="brand-name" id="activeSpeakerName">Aria</span>
         <span id="modeBadge" class="mode-tag">Connecting...</span>
         <span id="callTimer" class="timer-tag hidden">00:00</span>
       </div>
 
+      <!-- World RPG / Simulation Stats -->
+      <div class="world-hud">
+        <span class="hud-stat">Zone: <strong id="zoneLabel">Neon Plaza</strong></span>
+        <span class="hud-stat">Score: <strong id="scoreLabel">100</strong></span>
+        <span class="hud-stat">Energy: <strong id="energyLabel">92%</strong></span>
+      </div>
+
       <div class="hud-actions">
-        <select id="toneSelect" class="glass-select" aria-label="Aria Tone">
+        <select id="toneSelect" class="glass-select" aria-label="Persona Tone">
           <option value="warm">Warm Friend</option>
           <option value="playful">Playful & Witty</option>
           <option value="coach">Focused Coach</option>
         </select>
+        <button id="worldDrawerBtn" class="icon-btn" type="button">World</button>
         <button id="memoryDrawerBtn" class="icon-btn" type="button">Memory</button>
       </div>
     </header>
@@ -31,21 +39,41 @@
     <main class="stage-container">
       <canvas id="avatarCanvas"></canvas>
 
-      <!-- Live Telemetry Pills -->
+      <!-- Live Telemetry Pills & Character Switcher -->
       <div class="state-pills">
         <span class="state-chip">Mood: <strong id="emotionLabel">neutral</strong></span>
         <span class="state-chip">Gesture: <strong id="gestureLabel">idle</strong></span>
         <span id="latencyChip" class="state-chip hidden">Ping: <strong id="latencyLabel">--</strong></span>
+        <span id="wsChip" class="state-chip">Sync: <strong id="wsLabel">HTTP</strong></span>
       </div>
 
-      <!-- Draggable User Selfie Camera PiP -->
+      <!-- Citizen Roster Quick Switcher -->
+      <div class="citizen-bar" id="citizenBar">
+        <button class="citizen-pill active" data-char="aria" data-zone="Neon Plaza">Aria · Plaza</button>
+        <button class="citizen-pill" data-char="kael" data-zone="Cyber Forge">Kael · Forge</button>
+        <button class="citizen-pill" data-char="lyra" data-zone="Chrono Library">Lyra · Library</button>
+      </div>
+
+      <!-- Draggable User Selfie Camera PiP with Motion Trigger -->
       <div id="selfiePip" class="selfie-pip">
         <video id="selfieVideo" autoplay playsinline muted></video>
         <div id="cameraOffPlaceholder" class="cam-placeholder">Selfie Cam Off</div>
         <div class="pip-footer">
-          <span>You</span>
-          <button id="flipCamBtn" class="pip-mini-btn" type="button" disabled>Flip</button>
+          <span id="motionBadge">You</span>
+          <div class="pip-btns">
+            <button id="autoTriggerBtn" class="pip-mini-btn" type="button" title="Auto Visual Trigger">Trigger: Off</button>
+            <button id="flipCamBtn" class="pip-mini-btn" type="button" disabled>Flip</button>
+          </div>
         </div>
+      </div>
+
+      <!-- Generative Visual Learning Card Overlay -->
+      <div id="visualConceptCard" class="concept-card hidden">
+        <div class="concept-header">
+          <span id="conceptTitle">Visual Concept</span>
+          <button id="closeConceptBtn" class="pip-mini-btn" type="button">✕</button>
+        </div>
+        <div id="conceptSvgHost" class="concept-svg"></div>
       </div>
 
       <!-- Live Subtitles & Vision Bar -->
@@ -54,14 +82,14 @@
           <span id="visionBadge" class="vision-pill">Selfie Vision: Ready</span>
           <span id="listeningState" class="listen-pill">Standby</span>
         </div>
-        <p id="aiSubtitle">Tap <strong>Start Video Call</strong> below to launch your face-to-face selfie session with Aria.</p>
+        <p id="aiSubtitle">Tap <strong>Start World Link</strong> below to enter the AI-backed world and talk face-to-face with Aria, Kael, or Lyra.</p>
       </div>
     </main>
 
     <!-- Bottom Studio Call Controls -->
     <footer class="control-bar">
       <button id="callToggleBtn" class="ctrl-btn call-start" type="button">
-        Start Video Call
+        Start World Link
       </button>
 
       <button id="micBtn" class="ctrl-btn" type="button" disabled>
@@ -73,14 +101,26 @@
       </button>
 
       <button id="lookBtn" class="ctrl-btn highlight" type="button" disabled>
-        Look Now
+        Visual Scan
       </button>
 
       <form id="textForm" class="whisper-form">
-        <input id="textInput" type="text" placeholder="Type a message while on video..." autocomplete="off" />
+        <input id="textInput" type="text" placeholder="Talk or ask 'Explain how...' for visual world cards..." autocomplete="off" />
         <button type="submit" class="ctrl-btn send-btn">Send</button>
       </form>
     </footer>
+
+    <!-- Slide-Over Autonomous World Feed Drawer -->
+    <aside id="worldDrawer" class="memory-drawer hidden">
+      <div class="drawer-header">
+        <h2>Living World Feed</h2>
+        <button id="closeWorldDrawerBtn" class="icon-btn" type="button">Close</button>
+      </div>
+      <p class="drawer-sub">Autonomous AI citizens & real-time world events:</p>
+      <ul id="citizenStatusList" class="memory-list"></ul>
+      <h3 class="drawer-section-title">Live Event Log</h3>
+      <ul id="worldEventList" class="memory-list"></ul>
+    </aside>
 
     <!-- Slide-Over Episodic Memory Drawer -->
     <aside id="memoryDrawer" class="memory-drawer hidden">
@@ -88,15 +128,16 @@
         <h2>Episodic Memory</h2>
         <button id="closeDrawerBtn" class="icon-btn" type="button">Close</button>
       </div>
-      <p class="drawer-sub">Persistent facts Aria remembers across calls:</p>
+      <p class="drawer-sub">Persistent history remembered across the AI world:</p>
       <ul id="memoryList" class="memory-list">
         <li>No memories stored yet.</li>
       </ul>
       <button id="clearMemoryBtn" class="danger-btn" type="button">Clear All Memories</button>
     </aside>
 
-    <!-- Hidden Frame Sampler -->
+    <!-- Hidden Frame Samplers -->
     <canvas id="captureCanvas" width="384" height="288" style="display:none;"></canvas>
+    <canvas id="motionCanvas" width="64" height="48" style="display:none;"></canvas>
   </div>
 
   <script src="/static/app.js"></script>

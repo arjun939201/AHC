@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: aria-ai-human-communicator
+    name: aria-ai-world-engine
     runtime: python
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT

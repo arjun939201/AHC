@@ -15,30 +15,32 @@ html, body {
 /* Top HUD */
 .hud-top {
   position: absolute; top: 0; left: 0; right: 0; z-index: 20;
-  display: flex; justify-content: space-between; align-items: center;
-  padding: 12px 16px;
-  background: linear-gradient(to bottom, rgba(4, 7, 15, 0.88), transparent);
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
+  padding: 10px 14px;
+  background: linear-gradient(to bottom, rgba(4, 7, 15, 0.92), transparent);
 }
-.brand-chip {
+.brand-chip, .world-hud {
   display: flex; align-items: center; gap: 8px;
-  background: rgba(15, 23, 42, 0.76); backdrop-filter: blur(12px);
+  background: rgba(15, 23, 42, 0.78); backdrop-filter: blur(12px);
   padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(148, 163, 184, 0.22);
 }
+.hud-stat { font-size: 0.73rem; color: #cbd5e1; }
+.hud-stat strong { color: #38bdf8; }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: #64748b; }
 .dot.online { background: #22c55e; box-shadow: 0 0 10px #22c55e; }
 .dot.sim { background: #f59e0b; box-shadow: 0 0 10px #f59e0b; }
-.brand-name { font-weight: 700; font-size: 0.94rem; }
-.mode-tag { font-size: 0.73rem; color: #94a3b8; }
+.brand-name { font-weight: 700; font-size: 0.92rem; }
+.mode-tag { font-size: 0.72rem; color: #94a3b8; }
 .timer-tag {
-  font-size: 0.73rem; font-variant-numeric: tabular-nums;
+  font-size: 0.72rem; font-variant-numeric: tabular-nums;
   color: #38bdf8; border-left: 1px solid #334155; padding-left: 8px;
 }
 
-.hud-actions { display: flex; gap: 8px; align-items: center; }
+.hud-actions { display: flex; gap: 6px; align-items: center; }
 .glass-select, .icon-btn {
-  background: rgba(15, 23, 42, 0.78); backdrop-filter: blur(12px);
+  background: rgba(15, 23, 42, 0.82); backdrop-filter: blur(12px);
   color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.25);
-  padding: 6px 11px; border-radius: 999px; font-size: 0.78rem; cursor: pointer;
+  padding: 6px 10px; border-radius: 999px; font-size: 0.76rem; cursor: pointer;
 }
 
 /* Main Stage */
@@ -50,26 +52,39 @@ html, body {
 }
 
 .state-pills {
-  position: absolute; top: 58px; left: 16px; z-index: 15;
-  display: flex; gap: 6px; flex-wrap: wrap; max-width: calc(100% - 175px);
+  position: absolute; top: 56px; left: 14px; z-index: 15;
+  display: flex; gap: 6px; flex-wrap: wrap; max-width: calc(100% - 190px);
 }
 .state-chip {
-  font-size: 0.71rem; color: #cbd5e1;
-  background: rgba(15, 23, 42, 0.68); backdrop-filter: blur(8px);
-  padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.1);
+  font-size: 0.7rem; color: #cbd5e1;
+  background: rgba(15, 23, 42, 0.7); backdrop-filter: blur(8px);
+  padding: 4px 9px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.1);
 }
 .state-chip strong { color: #38bdf8; text-transform: uppercase; }
 
+.citizen-bar {
+  position: absolute; top: 92px; left: 14px; z-index: 16;
+  display: flex; gap: 6px; flex-wrap: wrap;
+}
+.citizen-pill {
+  background: rgba(15, 23, 42, 0.76); color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 999px;
+  padding: 4px 10px; font-size: 0.72rem; cursor: pointer;
+}
+.citizen-pill.active {
+  background: rgba(2, 132, 199, 0.35); border-color: #38bdf8; color: #fff; font-weight: 600;
+}
+
 /* Draggable Selfie PiP */
 .selfie-pip {
-  position: absolute; top: 58px; right: 16px; z-index: 25;
-  width: 144px; height: 192px; border-radius: 16px; overflow: hidden;
+  position: absolute; top: 56px; right: 14px; z-index: 25;
+  width: 156px; height: 200px; border-radius: 16px; overflow: hidden;
   background: #0f172a; border: 2px solid rgba(56, 189, 248, 0.7);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
   touch-action: none; cursor: grab; user-select: none;
 }
 @media (min-width: 768px) {
-  .selfie-pip { width: 224px; height: 168px; }
+  .selfie-pip { width: 236px; height: 176px; }
 }
 #selfieVideo {
   width: 100%; height: 100%; object-fit: cover; display: block;
@@ -81,20 +96,35 @@ html, body {
 }
 .pip-footer {
   position: absolute; bottom: 0; left: 0; right: 0;
-  display: flex; justify-content: space-between; align-items: center;
-  padding: 5px 8px; font-size: 0.7rem;
-  background: linear-gradient(to top, rgba(0,0,0,0.82), transparent);
+  display: flex; justify-content: space-between; align-items: center; gap: 4px;
+  padding: 5px 7px; font-size: 0.68rem;
+  background: linear-gradient(to top, rgba(0,0,0,0.86), transparent);
 }
+.pip-btns { display: flex; gap: 4px; }
 .pip-mini-btn {
   background: rgba(255,255,255,0.22); border: none; color: #fff;
-  padding: 2px 8px; border-radius: 6px; font-size: 0.68rem; cursor: pointer;
+  padding: 2px 7px; border-radius: 6px; font-size: 0.66rem; cursor: pointer;
+}
+.pip-mini-btn.on { background: #16a34a; }
+
+/* Generative Visual Concept Overlay */
+.concept-card {
+  position: absolute; bottom: 108px; left: 50%; transform: translateX(-50%);
+  width: min(94%, 520px); z-index: 22;
+  background: rgba(9, 14, 26, 0.92); backdrop-filter: blur(14px);
+  border: 1px solid rgba(56, 189, 248, 0.45); border-radius: 14px;
+  padding: 10px 12px; box-shadow: 0 12px 34px rgba(0,0,0,0.6);
+}
+.concept-header {
+  display: flex; justify-content: space-between; align-items: center;
+  margin-bottom: 6px; font-size: 0.8rem; font-weight: 600; color: #38bdf8;
 }
 
 /* Subtitles */
 .subtitle-card {
   position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
-  width: min(94%, 740px); z-index: 18;
-  background: rgba(9, 14, 26, 0.82); backdrop-filter: blur(14px);
+  width: min(94%, 760px); z-index: 18;
+  background: rgba(9, 14, 26, 0.84); backdrop-filter: blur(14px);
   border: 1px solid rgba(148, 163, 184, 0.22); border-radius: 16px;
   padding: 11px 15px; box-shadow: 0 10px 30px rgba(0,0,0,0.45);
 }
@@ -108,7 +138,7 @@ html, body {
   padding: 2px 9px; border-radius: 999px;
 }
 .listen-pill.active { color: #4ade80; background: rgba(22, 163, 74, 0.26); }
-#aiSubtitle { font-size: 0.96rem; line-height: 1.42; color: #f8fafc; }
+#aiSubtitle { font-size: 0.95rem; line-height: 1.42; color: #f8fafc; }
 
 /* Bottom Studio Controls */
 .control-bar {
@@ -118,7 +148,7 @@ html, body {
 }
 .ctrl-btn {
   border: none; padding: 10px 14px; border-radius: 999px;
-  font-size: 0.83rem; font-weight: 600; color: #f8fafc;
+  font-size: 0.82rem; font-weight: 600; color: #f8fafc;
   background: #1e293b; cursor: pointer; transition: transform 0.12s, background 0.2s;
 }
 .ctrl-btn:active { transform: scale(0.96); }
@@ -128,30 +158,31 @@ html, body {
 .ctrl-btn.active-toggle { background: #2563eb; }
 .ctrl-btn.highlight { background: #0284c7; }
 
-.whisper-form { display: flex; gap: 6px; flex: 1; min-width: 210px; max-width: 360px; }
+.whisper-form { display: flex; gap: 6px; flex: 1; min-width: 210px; max-width: 390px; }
 .whisper-form input {
   flex: 1; background: #0f172a; border: 1px solid #334155; color: #fff;
-  padding: 9px 14px; border-radius: 999px; font-size: 0.85rem; outline: none;
+  padding: 9px 14px; border-radius: 999px; font-size: 0.84rem; outline: none;
 }
 .send-btn { background: #334155; }
 
-/* Memory Drawer */
+/* Drawers */
 .memory-drawer {
-  position: absolute; top: 0; right: 0; bottom: 0; width: min(86vw, 340px);
+  position: absolute; top: 0; right: 0; bottom: 0; width: min(88vw, 350px);
   z-index: 40; background: #0b1120; border-left: 1px solid #1e293b;
-  padding: 18px; display: flex; flex-direction: column; gap: 12px;
+  padding: 18px; display: flex; flex-direction: column; gap: 10px;
   box-shadow: -12px 0 40px rgba(0,0,0,0.75);
 }
 .drawer-header { display: flex; justify-content: space-between; align-items: center; }
 .drawer-header h2 { font-size: 1.05rem; }
-.drawer-sub { font-size: 0.78rem; color: #94a3b8; }
+.drawer-section-title { font-size: 0.85rem; color: #38bdf8; margin-top: 6px; }
+.drawer-sub { font-size: 0.77rem; color: #94a3b8; }
 .memory-list {
   flex: 1; overflow-y: auto; list-style: none;
-  display: flex; flex-direction: column; gap: 8px;
+  display: flex; flex-direction: column; gap: 7px;
 }
 .memory-list li {
   background: #111827; border: 1px solid #1f2937;
-  padding: 9px 12px; border-radius: 10px; font-size: 0.82rem; color: #e2e8f0;
+  padding: 8px 11px; border-radius: 10px; font-size: 0.8rem; color: #e2e8f0;
 }
 .danger-btn {
   background: rgba(220, 38, 38, 0.18); color: #f87171;

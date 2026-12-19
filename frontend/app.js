@@ -3,17 +3,24 @@ const ctx = avatarCanvas.getContext("2d");
 const selfieVideo = document.getElementById("selfieVideo");
 const captureCanvas = document.getElementById("captureCanvas");
 const captureCtx = captureCanvas.getContext("2d");
+const motionCanvas = document.getElementById("motionCanvas");
+const motionCtx = motionCanvas.getContext("2d");
 const selfiePip = document.getElementById("selfiePip");
 const cameraOffPlaceholder = document.getElementById("cameraOffPlaceholder");
 
 const liveDot = document.getElementById("liveDot");
+const activeSpeakerName = document.getElementById("activeSpeakerName");
 const modeBadge = document.getElementById("modeBadge");
 const callTimer = document.getElementById("callTimer");
+const zoneLabel = document.getElementById("zoneLabel");
+const scoreLabel = document.getElementById("scoreLabel");
+const energyLabel = document.getElementById("energyLabel");
 const toneSelect = document.getElementById("toneSelect");
 const emotionLabel = document.getElementById("emotionLabel");
 const gestureLabel = document.getElementById("gestureLabel");
 const latencyChip = document.getElementById("latencyChip");
 const latencyLabel = document.getElementById("latencyLabel");
+const wsLabel = document.getElementById("wsLabel");
 const visionBadge = document.getElementById("visionBadge");
 const listeningState = document.getElementById("listeningState");
 const aiSubtitle = document.getElementById("aiSubtitle");
@@ -23,8 +30,22 @@ const micBtn = document.getElementById("micBtn");
 const camBtn = document.getElementById("camBtn");
 const lookBtn = document.getElementById("lookBtn");
 const flipCamBtn = document.getElementById("flipCamBtn");
+const autoTriggerBtn = document.getElementById("autoTriggerBtn");
+const motionBadge = document.getElementById("motionBadge");
 const textForm = document.getElementById("textForm");
 const textInput = document.getElementById("textInput");
+const citizenBar = document.getElementById("citizenBar");
+
+const visualConceptCard = document.getElementById("visualConceptCard");
+const conceptTitle = document.getElementById("conceptTitle");
+const conceptSvgHost = document.getElementById("conceptSvgHost");
+const closeConceptBtn = document.getElementById("closeConceptBtn");
+
+const worldDrawerBtn = document.getElementById("worldDrawerBtn");
+const worldDrawer = document.getElementById("worldDrawer");
+const closeWorldDrawerBtn = document.getElementById("closeWorldDrawerBtn");
+const citizenStatusList = document.getElementById("citizenStatusList");
+const worldEventList = document.getElementById("worldEventList");
 
 const memoryDrawerBtn = document.getElementById("memoryDrawerBtn");
 const memoryDrawer = document.getElementById("memoryDrawer");
@@ -35,6 +56,9 @@ const clearMemoryBtn = document.getElementById("clearMemoryBtn");
 let callActive = false;
 let micEnabled = false;
 let camEnabled = false;
+let autoVisualTrigger = false;
+let lastTriggerTime = 0;
+let prevGrayFrame = null;
 let facingMode = "user";
 let mediaStream = null;
 let recognition = null;
@@ -42,9 +66,18 @@ let isRequestInFlight = false;
 let callStartTime = 0;
 let timerInterval = null;
 let preferredVoice = null;
+let worldSocket = null;
+
+const CHAR_PALETTES = {
+  aria: { hair: "#1e293b", backHair: "#161e31", jacketTop: "#1d4ed8", jacketBot: "#0f172a", iris: "#0284c7", aura: "rgba(56, 189, 248, 0.22)" },
+  kael: { hair: "#0f172a", backHair: "#090d16", jacketTop: "#0f766e", jacketBot: "#042f2e", iris: "#10b981", aura: "rgba(16, 185, 129, 0.22)" },
+  lyra: { hair: "#311042", backHair: "#1e0a29", jacketTop: "#6d28d9", jacketBot: "#1e1b4b", iris: "#a855f7", aura: "rgba(168, 85, 247, 0.22)" }
+};
 
 const anim = {
   t: 0,
+  characterId: "aria",
+  zone: "Neon Plaza",
   emotion: "neutral",
   gesture: "idle",
   isSpeaking: false,
@@ -60,7 +93,7 @@ const anim = {
   history: []
 };
 
-function selectBestFemaleVoice() {
+function selectBestVoice() {
   if (!("speechSynthesis" in window)) return;
   const voices = window.speechSynthesis.getVoices();
   if (!voices.length) return;
@@ -70,8 +103,8 @@ function selectBestFemaleVoice() {
     voices[0];
 }
 if ("speechSynthesis" in window) {
-  selectBestFemaleVoice();
-  window.speechSynthesis.onvoiceschanged = selectBestFemaleVoice;
+  selectBestVoice();
+  window.speechSynthesis.onvoiceschanged = selectBestVoice;
 }
 
 function resizeCanvas() {
@@ -92,17 +125,64 @@ function updateCallTimer() {
   callTimer.textContent = `${mins}:${secs}`;
 }
 
+function applyWorldSnapshot(wsState) {
+  if (!wsState) return;
+  zoneLabel.textContent = wsState.zone || anim.zone;
+  scoreLabel.textContent = wsState.score ?? 100;
+  energyLabel.textContent = `${wsState.energy ?? 100}%`;
+
+  if (Array.isArray(wsState.characters)) {
+    citizenStatusList.innerHTML = wsState.characters
+      .map(c => `<li><strong>${c.name}</strong> (${c.zone}) · <em>${c.emotion}</em><br/><span style="color:#94a3b8;font-size:0.75rem;">${c.activity}</span></li>`)
+      .join("");
+  }
+  if (Array.isArray(wsState.recent_events)) {
+    worldEventList.innerHTML = wsState.recent_events
+      .slice()
+      .reverse()
+      .map(ev => `<li>${ev}</li>`)
+      .join("");
+  }
+}
+
+function connectWorldWebSocket() {
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const url = `${proto}//${window.location.host}/ws/world`;
+  try {
+    worldSocket = new WebSocket(url);
+    worldSocket.onopen = () => {
+      wsLabel.textContent = "WS LIVE";
+    };
+    worldSocket.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.world_state) applyWorldSnapshot(msg.world_state);
+        if (msg.type === "world_tick" && msg.event && !anim.isSpeaking) {
+          visionBadge.textContent = `World Pulse: ${msg.event}`;
+        }
+      } catch {}
+    };
+    worldSocket.onclose = () => {
+      wsLabel.textContent = "HTTP";
+      setTimeout(connectWorldWebSocket, 5000);
+    };
+  } catch {
+    wsLabel.textContent = "HTTP";
+  }
+}
+
 async function checkServerStatus() {
   try {
     const res = await fetch("/api/health");
     const data = await res.json();
     if (data.llm_configured) {
       liveDot.className = "dot online";
-      modeBadge.textContent = "Vision AI Live";
+      modeBadge.textContent = "World AI Live";
     } else {
       liveDot.className = "dot sim";
       modeBadge.textContent = "Simulation Mode";
     }
+    if (data.world_state) applyWorldSnapshot(data.world_state);
   } catch {
     liveDot.className = "dot offline";
     modeBadge.textContent = "Offline";
@@ -131,17 +211,41 @@ function sampleSelfieFrame() {
   return captureCanvas.toDataURL("image/jpeg", 0.65);
 }
 
+// Camera Visual Trigger Detector (PUBG/AR camera-to-world action loop)
+function monitorCameraMotion() {
+  if (callActive && camEnabled && autoVisualTrigger && selfieVideo.videoWidth && !isRequestInFlight) {
+    motionCtx.drawImage(selfieVideo, 0, 0, 64, 48);
+    const frame = motionCtx.getImageData(0, 0, 64, 48).data;
+    if (prevGrayFrame) {
+      let diff = 0;
+      for (let i = 0; i < frame.length; i += 16) {
+        diff += Math.abs(frame[i] - prevGrayFrame[i]);
+      }
+      const avgDiff = diff / (frame.length / 16);
+      const now = Date.now();
+      if (avgDiff > 26 && now - lastTriggerTime > 9000) {
+        lastTriggerTime = now;
+        motionBadge.textContent = "Trigger!";
+        sendTurn("Visual camera trigger detected! React to what changed in front of my camera.", false, true);
+        setTimeout(() => { motionBadge.textContent = "You"; }, 2200);
+      }
+    }
+    prevGrayFrame = new Uint8ClampedArray(frame);
+  }
+  requestAnimationFrame(monitorCameraMotion);
+}
+
 function speakText(text) {
   if (!("speechSynthesis" in window)) return;
   window.speechSynthesis.cancel();
   const utter = new SpeechSynthesisUtterance(text);
   if (preferredVoice) utter.voice = preferredVoice;
-  utter.rate = 1.03;
-  utter.pitch = 1.06;
+  utter.rate = anim.characterId === "kael" ? 1.06 : 1.02;
+  utter.pitch = anim.characterId === "kael" ? 0.92 : (anim.characterId === "lyra" ? 1.12 : 1.06);
 
   utter.onstart = () => {
     anim.isSpeaking = true;
-    listeningState.textContent = "Aria Speaking";
+    listeningState.textContent = `${activeSpeakerName.textContent} Speaking`;
     listeningState.classList.remove("active");
   };
 
@@ -169,16 +273,16 @@ function resumeListeningIfReady() {
   }
 }
 
-async function sendTurn(userText, isAmbient = false) {
+async function sendTurn(userText, isAmbient = false, isCameraTrigger = false) {
   if (isRequestInFlight) return;
   isRequestInFlight = true;
   if (recognition) { try { recognition.stop(); } catch {} }
 
-  listeningState.textContent = "Thinking...";
+  listeningState.textContent = isCameraTrigger ? "Visual Trigger..." : "Thinking...";
   listeningState.classList.remove("active");
 
   const frame = sampleSelfieFrame();
-  if (userText && !isAmbient) {
+  if (userText && !isAmbient && !isCameraTrigger) {
     anim.history.push({ role: "user", content: userText });
   }
 
@@ -191,7 +295,10 @@ async function sendTurn(userText, isAmbient = false) {
         image_base64: frame,
         history: anim.history.slice(-8),
         persona_tone: toneSelect.value,
-        is_ambient_checkin: isAmbient
+        active_character_id: anim.characterId,
+        zone: anim.zone,
+        is_ambient_checkin: isAmbient,
+        is_camera_trigger: isCameraTrigger
       })
     });
     const data = await res.json();
@@ -200,12 +307,20 @@ async function sendTurn(userText, isAmbient = false) {
     anim.gesture = data.gesture || "idle";
     emotionLabel.textContent = anim.emotion;
     gestureLabel.textContent = anim.gesture;
-    visionBadge.textContent = `Selfie Vision: ${data.visual_observation}`;
+    visionBadge.textContent = `Vision: ${data.visual_observation}`;
     aiSubtitle.textContent = data.speech;
 
     if (data.latency_ms > 0) {
       latencyChip.classList.remove("hidden");
       latencyLabel.textContent = `${data.latency_ms}ms`;
+    }
+
+    if (data.world_state) applyWorldSnapshot(data.world_state);
+
+    if (data.visual_concept && data.visual_concept.diagram_svg) {
+      conceptTitle.textContent = data.visual_concept.title || "Visual Breakdown";
+      conceptSvgHost.innerHTML = data.visual_concept.diagram_svg;
+      visualConceptCard.classList.remove("hidden");
     }
 
     anim.history.push({ role: "assistant", content: data.speech });
@@ -224,6 +339,37 @@ async function sendTurn(userText, isAmbient = false) {
   }
 }
 
+// Switch between AI World Citizens (Aria, Kael, Lyra)
+citizenBar.addEventListener("click", async (e) => {
+  const btn = e.target.closest(".citizen-pill");
+  if (!btn) return;
+  document.querySelectorAll(".citizen-pill").forEach(b => b.classList.remove("active"));
+  btn.classList.add("active");
+
+  const cid = btn.dataset.char;
+  const zone = btn.dataset.zone;
+  anim.characterId = cid;
+  anim.zone = zone;
+  activeSpeakerName.textContent = cid.charAt(0).toUpperCase() + cid.slice(1);
+  zoneLabel.textContent = zone;
+
+  try {
+    const res = await fetch("/api/world/select-character", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ character_id: cid, zone })
+    });
+    const snap = await res.json();
+    applyWorldSnapshot(snap);
+  } catch {}
+
+  if (callActive) {
+    sendTurn(`Hey ${activeSpeakerName.textContent}, I just walked into ${zone}. What's happening here?`, false, false);
+  }
+});
+
+closeConceptBtn.addEventListener("click", () => visualConceptCard.classList.add("hidden"));
+
 function initSpeechRecognition() {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) {
@@ -240,7 +386,7 @@ function initSpeechRecognition() {
     if (transcript) {
       if ("speechSynthesis" in window) window.speechSynthesis.cancel();
       anim.isSpeaking = false;
-      sendTurn(transcript, false);
+      sendTurn(transcript, false, false);
     }
   };
 
@@ -277,7 +423,7 @@ async function toggleCall() {
       callTimer.classList.remove("hidden");
       timerInterval = setInterval(updateCallTimer, 1000);
 
-      callToggleBtn.textContent = "End Call";
+      callToggleBtn.textContent = "End Link";
       callToggleBtn.className = "ctrl-btn call-end";
       micBtn.disabled = false;
       camBtn.disabled = false;
@@ -289,10 +435,10 @@ async function toggleCall() {
       resumeListeningIfReady();
 
       setTimeout(() => {
-        sendTurn("Hi Aria! I just started our face-to-face selfie video call.", false);
+        sendTurn(`Hi ${activeSpeakerName.textContent}! I just linked into ${anim.zone}.`, false, false);
       }, 750);
     } catch {
-      aiSubtitle.textContent = "Please allow camera access in your browser to start the selfie video call.";
+      aiSubtitle.textContent = "Please allow camera access in your browser to link your live feed into the world.";
     }
   } else {
     callActive = false;
@@ -308,7 +454,7 @@ async function toggleCall() {
     selfieVideo.srcObject = null;
     cameraOffPlaceholder.style.display = "flex";
 
-    callToggleBtn.textContent = "Start Video Call";
+    callToggleBtn.textContent = "Start World Link";
     callToggleBtn.className = "ctrl-btn call-start";
     micBtn.disabled = true;
     micBtn.textContent = "Mic Off";
@@ -318,7 +464,7 @@ async function toggleCall() {
     camBtn.classList.remove("active-toggle");
     lookBtn.disabled = true;
     flipCamBtn.disabled = true;
-    listeningState.textContent = "Call Ended";
+    listeningState.textContent = "Link Closed";
     listeningState.classList.remove("active");
     visionBadge.textContent = "Selfie Vision: Offline";
   }
@@ -357,13 +503,20 @@ camBtn.addEventListener("click", async () => {
   }
 });
 
+autoTriggerBtn.addEventListener("click", () => {
+  autoVisualTrigger = !autoVisualTrigger;
+  prevGrayFrame = null;
+  autoTriggerBtn.textContent = autoVisualTrigger ? "Trigger: On" : "Trigger: Off";
+  autoTriggerBtn.classList.toggle("on", autoVisualTrigger);
+});
+
 flipCamBtn.addEventListener("click", async () => {
   facingMode = facingMode === "user" ? "environment" : "user";
   try { await startCameraStream(); } catch {}
 });
 
 lookBtn.addEventListener("click", () => {
-  sendTurn("Look at my selfie camera right now and tell me what you notice!", false);
+  sendTurn("Scan my camera view right now and react to what you see!", false, true);
 });
 
 textForm.addEventListener("submit", (e) => {
@@ -373,10 +526,13 @@ textForm.addEventListener("submit", (e) => {
   textInput.value = "";
   if ("speechSynthesis" in window) window.speechSynthesis.cancel();
   anim.isSpeaking = false;
-  sendTurn(val, false);
+  sendTurn(val, false, false);
 });
 
-// Memory Drawer
+// Drawers
+worldDrawerBtn.addEventListener("click", () => worldDrawer.classList.remove("hidden"));
+closeWorldDrawerBtn.addEventListener("click", () => worldDrawer.classList.add("hidden"));
+
 memoryDrawerBtn.addEventListener("click", () => {
   loadMemories();
   memoryDrawer.classList.remove("hidden");
@@ -390,7 +546,7 @@ clearMemoryBtn.addEventListener("click", async () => {
 // Draggable PiP
 let isDraggingPip = false, dragOffsetX = 0, dragOffsetY = 0;
 selfiePip.addEventListener("pointerdown", (e) => {
-  if (e.target === flipCamBtn) return;
+  if (e.target.closest("button")) return;
   isDraggingPip = true;
   const rect = selfiePip.getBoundingClientRect();
   dragOffsetX = e.clientX - rect.left;
@@ -415,9 +571,11 @@ function renderAvatar() {
   const h = avatarCanvas.clientHeight;
   ctx.clearRect(0, 0, w, h);
 
+  const pal = CHAR_PALETTES[anim.characterId] || CHAR_PALETTES.aria;
+
   // Ambient Halo / Voice Pulse
   const pulse = anim.isSpeaking ? 1 + Math.sin(anim.t * 8) * 0.06 : 1;
-  const auraColor = anim.isSpeaking ? "rgba(56, 189, 248, 0.20)" : "rgba(99, 102, 241, 0.11)";
+  const auraColor = anim.isSpeaking ? pal.aura : "rgba(99, 102, 241, 0.11)";
   const bgGrad = ctx.createRadialGradient(w * 0.5, h * 0.42, 20, w * 0.5, h * 0.42, Math.max(w, h) * 0.55 * pulse);
   bgGrad.addColorStop(0, auraColor);
   bgGrad.addColorStop(1, "rgba(4, 7, 15, 0)");
@@ -457,7 +615,7 @@ function renderAvatar() {
   ctx.rotate(anim.headTilt);
 
   // Back Hair
-  ctx.fillStyle = "#161e31";
+  ctx.fillStyle = pal.backHair;
   ctx.beginPath();
   ctx.ellipse(0, 15, 96, 128, 0, 0, Math.PI * 2);
   ctx.fill();
@@ -465,8 +623,8 @@ function renderAvatar() {
   // Shoulders & Jacket
   const shoulderLift = anim.gesture === "shrug" ? -12 : 0;
   const jacketGrad = ctx.createLinearGradient(0, 95, 0, 220);
-  jacketGrad.addColorStop(0, "#1d4ed8");
-  jacketGrad.addColorStop(1, "#0f172a");
+  jacketGrad.addColorStop(0, pal.jacketTop);
+  jacketGrad.addColorStop(1, pal.jacketBot);
   ctx.fillStyle = jacketGrad;
   ctx.beginPath();
   ctx.ellipse(0, 175 + shoulderLift, 138, 82, 0, Math.PI, 0);
@@ -509,7 +667,7 @@ function renderAvatar() {
   ctx.fill();
 
   // Front Hair
-  ctx.fillStyle = "#1e293b";
+  ctx.fillStyle = pal.hair;
   ctx.beginPath();
   ctx.ellipse(0, -48, 80, 56, 0, Math.PI, 0);
   ctx.quadraticCurveTo(45, -35, 76, -15);
@@ -524,7 +682,7 @@ function renderAvatar() {
   if (anim.emotion === "thoughtful") { browTilt = 0.14; }
   if (anim.emotion === "empathetic") { browY = -28; browTilt = 0.12; }
 
-  ctx.strokeStyle = "#1e293b";
+  ctx.strokeStyle = pal.hair;
   ctx.lineWidth = 4.2;
   ctx.lineCap = "round";
   ctx.beginPath();
@@ -537,7 +695,7 @@ function renderAvatar() {
   // Eyes
   [-29, 29].forEach((ex) => {
     if (anim.isBlinking) {
-      ctx.strokeStyle = "#1e293b";
+      ctx.strokeStyle = pal.hair;
       ctx.lineWidth = 3.2;
       ctx.beginPath();
       ctx.moveTo(ex - 12, -6);
@@ -549,7 +707,7 @@ function renderAvatar() {
       ctx.ellipse(ex, -7, 13, 9.5, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = "#0284c7";
+      ctx.fillStyle = pal.iris;
       ctx.beginPath();
       ctx.arc(ex + anim.eyeLookX, -7 + anim.eyeLookY, 6.2, 0, Math.PI * 2);
       ctx.fill();
@@ -632,4 +790,6 @@ function renderAvatar() {
 initSpeechRecognition();
 checkServerStatus();
 loadMemories();
+connectWorldWebSocket();
 renderAvatar();
+monitorCameraMotion();
