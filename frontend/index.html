@@ -2,59 +2,103 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Phase 1: Selfie Video Call with Aria</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Aria — Live Face-to-Face AI Video Call</title>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-  <div class="call-shell">
-    <header class="topbar">
-      <div class="title-group">
-        <h1>Aria <span class="badge">Live AI Video Call</span></h1>
-        <span id="statusPill" class="pill">Connecting...</span>
+  <div class="call-viewport">
+    <!-- Top Floating HUD -->
+    <header class="hud-top">
+      <div class="brand-chip">
+        <span id="liveDot" class="dot offline"></span>
+        <span class="brand-name">Aria</span>
+        <span id="modeBadge" class="mode-tag">Connecting...</span>
+        <span id="callTimer" class="timer-tag hidden">00:00</span>
       </div>
-      <div class="telemetry">
-        <span>Emotion: <strong id="emotionLabel">neutral</strong></span>
-        <span>Gesture: <strong id="gestureLabel">idle</strong></span>
+
+      <div class="hud-actions">
+        <select id="toneSelect" class="glass-select" aria-label="Aria Tone">
+          <option value="warm">Warm Friend</option>
+          <option value="playful">Playful & Witty</option>
+          <option value="coach">Focused Coach</option>
+        </select>
+        <button id="memoryDrawerBtn" class="icon-btn" type="button">Memory</button>
       </div>
     </header>
 
-    <main class="video-stage">
-      <!-- Primary AI Communicator Video Feed -->
-      <div class="ai-frame">
-        <canvas id="avatarCanvas" width="720" height="540"></canvas>
-        <div class="caption-overlay">
-          <div id="visionNote" class="vision-tag">Selfie Vision: Waiting for camera...</div>
-          <p id="aiSubtitle">Tap "Start Selfie Call" to begin face-to-face video chat.</p>
-        </div>
+    <!-- Main Full-Bleed AI Video Stage -->
+    <main class="stage-container">
+      <canvas id="avatarCanvas"></canvas>
 
-        <!-- Picture-in-Picture User Selfie Camera Feed -->
-        <div class="selfie-pip">
-          <video id="selfieVideo" autoplay playsinline muted></video>
-          <span class="pip-label">You (Selfie Cam)</span>
+      <!-- Live Telemetry Pills -->
+      <div class="state-pills">
+        <span class="state-chip">Mood: <strong id="emotionLabel">neutral</strong></span>
+        <span class="state-chip">Gesture: <strong id="gestureLabel">idle</strong></span>
+        <span id="latencyChip" class="state-chip hidden">Ping: <strong id="latencyLabel">--</strong></span>
+      </div>
+
+      <!-- Draggable User Selfie Camera PiP -->
+      <div id="selfiePip" class="selfie-pip">
+        <video id="selfieVideo" autoplay playsinline muted></video>
+        <div id="cameraOffPlaceholder" class="cam-placeholder">Selfie Cam Off</div>
+        <div class="pip-footer">
+          <span>You</span>
+          <button id="flipCamBtn" class="pip-mini-btn" type="button" disabled>Flip</button>
         </div>
       </div>
 
-      <!-- Hidden canvas used to grab low-latency JPEG frames from selfie camera -->
-      <canvas id="captureCanvas" width="320" height="240" style="display:none;"></canvas>
-
-      <!-- Video Call Control Dock -->
-      <div class="call-dock">
-        <button id="startCallBtn" class="btn primary">Start Selfie Call</button>
-        <button id="micToggleBtn" class="btn secondary" disabled>Mic: Off</button>
-        <button id="lookNowBtn" class="btn secondary" disabled>Look at Me Now</button>
-        <form id="quickPromptForm" class="quick-ask">
-          <input type="text" id="quickInput" placeholder="Or type while on video..." autocomplete="off" />
-          <button type="submit" class="btn accent">Send</button>
-        </form>
-      </div>
-
-      <div class="memory-strip">
-        <strong>Episodic Memory:</strong>
-        <span id="memoryTicker">No memories yet.</span>
+      <!-- Live Subtitles & Vision Bar -->
+      <div class="subtitle-card">
+        <div class="vision-row">
+          <span id="visionBadge" class="vision-pill">Selfie Vision: Ready</span>
+          <span id="listeningState" class="listen-pill">Standby</span>
+        </div>
+        <p id="aiSubtitle">Tap <strong>Start Video Call</strong> below to launch your face-to-face selfie session with Aria.</p>
       </div>
     </main>
+
+    <!-- Bottom Studio Call Controls -->
+    <footer class="control-bar">
+      <button id="callToggleBtn" class="ctrl-btn call-start" type="button">
+        Start Video Call
+      </button>
+
+      <button id="micBtn" class="ctrl-btn" type="button" disabled>
+        Mic Off
+      </button>
+
+      <button id="camBtn" class="ctrl-btn" type="button" disabled>
+        Cam Off
+      </button>
+
+      <button id="lookBtn" class="ctrl-btn highlight" type="button" disabled>
+        Look Now
+      </button>
+
+      <form id="textForm" class="whisper-form">
+        <input id="textInput" type="text" placeholder="Type a message while on video..." autocomplete="off" />
+        <button type="submit" class="ctrl-btn send-btn">Send</button>
+      </form>
+    </footer>
+
+    <!-- Slide-Over Episodic Memory Drawer -->
+    <aside id="memoryDrawer" class="memory-drawer hidden">
+      <div class="drawer-header">
+        <h2>Episodic Memory</h2>
+        <button id="closeDrawerBtn" class="icon-btn" type="button">Close</button>
+      </div>
+      <p class="drawer-sub">Persistent facts Aria remembers across calls:</p>
+      <ul id="memoryList" class="memory-list">
+        <li>No memories stored yet.</li>
+      </ul>
+      <button id="clearMemoryBtn" class="danger-btn" type="button">Clear All Memories</button>
+    </aside>
+
+    <!-- Hidden Frame Sampler -->
+    <canvas id="captureCanvas" width="384" height="288" style="display:none;"></canvas>
   </div>
+
   <script src="/static/app.js"></script>
 </body>
 </html>

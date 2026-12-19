@@ -3,79 +3,183 @@ const ctx = avatarCanvas.getContext("2d");
 const selfieVideo = document.getElementById("selfieVideo");
 const captureCanvas = document.getElementById("captureCanvas");
 const captureCtx = captureCanvas.getContext("2d");
+const selfiePip = document.getElementById("selfiePip");
+const cameraOffPlaceholder = document.getElementById("cameraOffPlaceholder");
 
-const statusPill = document.getElementById("statusPill");
+const liveDot = document.getElementById("liveDot");
+const modeBadge = document.getElementById("modeBadge");
+const callTimer = document.getElementById("callTimer");
+const toneSelect = document.getElementById("toneSelect");
 const emotionLabel = document.getElementById("emotionLabel");
 const gestureLabel = document.getElementById("gestureLabel");
-const visionNote = document.getElementById("visionNote");
+const latencyChip = document.getElementById("latencyChip");
+const latencyLabel = document.getElementById("latencyLabel");
+const visionBadge = document.getElementById("visionBadge");
+const listeningState = document.getElementById("listeningState");
 const aiSubtitle = document.getElementById("aiSubtitle");
-const memoryTicker = document.getElementById("memoryTicker");
 
-const startCallBtn = document.getElementById("startCallBtn");
-const micToggleBtn = document.getElementById("micToggleBtn");
-const lookNowBtn = document.getElementById("lookNowBtn");
-const quickPromptForm = document.getElementById("quickPromptForm");
-const quickInput = document.getElementById("quickInput");
+const callToggleBtn = document.getElementById("callToggleBtn");
+const micBtn = document.getElementById("micBtn");
+const camBtn = document.getElementById("camBtn");
+const lookBtn = document.getElementById("lookBtn");
+const flipCamBtn = document.getElementById("flipCamBtn");
+const textForm = document.getElementById("textForm");
+const textInput = document.getElementById("textInput");
+
+const memoryDrawerBtn = document.getElementById("memoryDrawerBtn");
+const memoryDrawer = document.getElementById("memoryDrawer");
+const closeDrawerBtn = document.getElementById("closeDrawerBtn");
+const memoryList = document.getElementById("memoryList");
+const clearMemoryBtn = document.getElementById("clearMemoryBtn");
 
 let callActive = false;
-let micActive = false;
+let micEnabled = false;
+let camEnabled = false;
+let facingMode = "user";
 let mediaStream = null;
 let recognition = null;
-let isProcessingTurn = false;
+let isRequestInFlight = false;
+let callStartTime = 0;
+let timerInterval = null;
+let preferredVoice = null;
 
-let state = {
+const anim = {
+  t: 0,
   emotion: "neutral",
   gesture: "idle",
   isSpeaking: false,
   mouthOpen: 0,
   blinkTimer: 0,
   isBlinking: false,
-  t: 0,
+  headX: 0,
+  headY: 0,
+  headTilt: 0,
+  headScale: 1,
+  eyeLookX: 0,
+  eyeLookY: 0,
   history: []
 };
 
-async function checkHealth() {
+function selectBestFemaleVoice() {
+  if (!("speechSynthesis" in window)) return;
+  const voices = window.speechSynthesis.getVoices();
+  if (!voices.length) return;
+  preferredVoice =
+    voices.find(v => /Aria|Jenny|Samantha|Google US English|Natural/i.test(v.name) && v.lang.startsWith("en")) ||
+    voices.find(v => v.lang.startsWith("en")) ||
+    voices[0];
+}
+if ("speechSynthesis" in window) {
+  selectBestFemaleVoice();
+  window.speechSynthesis.onvoiceschanged = selectBestFemaleVoice;
+}
+
+function resizeCanvas() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const rect = avatarCanvas.getBoundingClientRect();
+  avatarCanvas.width = rect.width * dpr;
+  avatarCanvas.height = rect.height * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener("resize", resizeCanvas);
+resizeCanvas();
+
+function updateCallTimer() {
+  if (!callActive) return;
+  const elapsed = Math.floor((Date.now() - callStartTime) / 1000);
+  const mins = String(Math.floor(elapsed / 60)).padStart(2, "0");
+  const secs = String(elapsed % 60).padStart(2, "0");
+  callTimer.textContent = `${mins}:${secs}`;
+}
+
+async function checkServerStatus() {
   try {
     const res = await fetch("/api/health");
     const data = await res.json();
-    statusPill.textContent = data.llm_configured ? "Vision LLM Ready" : "Simulation Mode";
+    if (data.llm_configured) {
+      liveDot.className = "dot online";
+      modeBadge.textContent = "Vision AI Live";
+    } else {
+      liveDot.className = "dot sim";
+      modeBadge.textContent = "Simulation Mode";
+    }
   } catch {
-    statusPill.textContent = "Offline";
+    liveDot.className = "dot offline";
+    modeBadge.textContent = "Offline";
   }
 }
 
-function captureSelfieFrame() {
-  if (!callActive || !selfieVideo.videoWidth) return null;
+async function loadMemories() {
+  try {
+    const res = await fetch("/api/memories");
+    const data = await res.json();
+    renderMemories(data.memories);
+  } catch {}
+}
+
+function renderMemories(memories) {
+  if (!memories || memories.length === 0) {
+    memoryList.innerHTML = "<li>No memories stored yet.</li>";
+    return;
+  }
+  memoryList.innerHTML = memories.map(m => `<li>${m}</li>`).join("");
+}
+
+function sampleSelfieFrame() {
+  if (!callActive || !camEnabled || !selfieVideo.videoWidth) return null;
   captureCtx.drawImage(selfieVideo, 0, 0, captureCanvas.width, captureCanvas.height);
   return captureCanvas.toDataURL("image/jpeg", 0.65);
 }
 
-function speakResponse(text) {
+function speakText(text) {
   if (!("speechSynthesis" in window)) return;
   window.speechSynthesis.cancel();
   const utter = new SpeechSynthesisUtterance(text);
+  if (preferredVoice) utter.voice = preferredVoice;
   utter.rate = 1.03;
-  utter.pitch = 1.08;
-  utter.onstart = () => { state.isSpeaking = true; };
-  utter.onend = () => {
-    state.isSpeaking = false;
-    state.mouthOpen = 0;
-    // Resume continuous listening after Aria finishes speaking
-    if (callActive && micActive && recognition) {
-      try { recognition.start(); } catch {}
-    }
+  utter.pitch = 1.06;
+
+  utter.onstart = () => {
+    anim.isSpeaking = true;
+    listeningState.textContent = "Aria Speaking";
+    listeningState.classList.remove("active");
   };
+
+  utter.onend = () => {
+    anim.isSpeaking = false;
+    resumeListeningIfReady();
+  };
+
+  utter.onerror = () => {
+    anim.isSpeaking = false;
+    resumeListeningIfReady();
+  };
+
   window.speechSynthesis.speak(utter);
 }
 
-async function sendVideoTurn(spokenText) {
-  if (isProcessingTurn) return;
-  isProcessingTurn = true;
-  aiSubtitle.textContent = "Aria is looking & thinking...";
+function resumeListeningIfReady() {
+  if (callActive && micEnabled && recognition && !isRequestInFlight) {
+    listeningState.textContent = "Listening...";
+    listeningState.classList.add("active");
+    try { recognition.start(); } catch {}
+  } else if (callActive) {
+    listeningState.textContent = micEnabled ? "Mic Ready" : "Mic Muted";
+    listeningState.classList.remove("active");
+  }
+}
 
-  const frameBase64 = captureSelfieFrame();
-  if (spokenText) {
-    state.history.push({ role: "user", content: spokenText });
+async function sendTurn(userText, isAmbient = false) {
+  if (isRequestInFlight) return;
+  isRequestInFlight = true;
+  if (recognition) { try { recognition.stop(); } catch {} }
+
+  listeningState.textContent = "Thinking...";
+  listeningState.classList.remove("active");
+
+  const frame = sampleSelfieFrame();
+  if (userText && !isAmbient) {
+    anim.history.push({ role: "user", content: userText });
   }
 
   try {
@@ -83,42 +187,47 @@ async function sendVideoTurn(spokenText) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        message: spokenText || "React to what you see on my selfie camera right now.",
-        image_base64: frameBase64,
-        history: state.history
+        message: userText,
+        image_base64: frame,
+        history: anim.history.slice(-8),
+        persona_tone: toneSelect.value,
+        is_ambient_checkin: isAmbient
       })
     });
     const data = await res.json();
 
-    state.emotion = data.emotion || "neutral";
-    state.gesture = data.gesture || "idle";
-    emotionLabel.textContent = state.emotion;
-    gestureLabel.textContent = state.gesture;
-    visionNote.textContent = `Selfie Vision: ${data.visual_observation}`;
+    anim.emotion = data.emotion || "neutral";
+    anim.gesture = data.gesture || "idle";
+    emotionLabel.textContent = anim.emotion;
+    gestureLabel.textContent = anim.gesture;
+    visionBadge.textContent = `Selfie Vision: ${data.visual_observation}`;
     aiSubtitle.textContent = data.speech;
 
-    state.history.push({ role: "assistant", content: data.speech });
-    if (data.memories && data.memories.length > 0) {
-      memoryTicker.textContent = data.memories.slice(-3).join(" | ");
+    if (data.latency_ms > 0) {
+      latencyChip.classList.remove("hidden");
+      latencyLabel.textContent = `${data.latency_ms}ms`;
     }
 
-    speakResponse(data.speech);
+    anim.history.push({ role: "assistant", content: data.speech });
+    renderMemories(data.memories);
+    speakText(data.speech);
 
     setTimeout(() => {
-      state.gesture = "idle";
+      anim.gesture = "idle";
       gestureLabel.textContent = "idle";
-    }, 3200);
+    }, 3400);
   } catch {
-    aiSubtitle.textContent = "Connection hiccup—try speaking again.";
+    aiSubtitle.textContent = "Signal hiccup—try speaking again.";
+    resumeListeningIfReady();
   } finally {
-    isProcessingTurn = false;
+    isRequestInFlight = false;
   }
 }
 
-function setupSpeechRecognition() {
+function initSpeechRecognition() {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) {
-    micToggleBtn.textContent = "Mic Unsupported";
+    micBtn.textContent = "No Voice API";
     return;
   }
   recognition = new SpeechRecognition();
@@ -126,204 +235,401 @@ function setupSpeechRecognition() {
   recognition.continuous = false;
   recognition.interimResults = false;
 
-  recognition.onresult = (event) => {
-    const transcript = event.results[0][0].transcript.trim();
+  recognition.onresult = (e) => {
+    const transcript = e.results[0][0].transcript.trim();
     if (transcript) {
-      sendVideoTurn(transcript);
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      anim.isSpeaking = false;
+      sendTurn(transcript, false);
     }
   };
 
   recognition.onend = () => {
-    if (callActive && micActive && !state.isSpeaking && !isProcessingTurn) {
+    if (callActive && micEnabled && !anim.isSpeaking && !isRequestInFlight) {
       try { recognition.start(); } catch {}
     }
   };
 }
 
-async function toggleSelfieCall() {
+async function startCameraStream() {
+  if (mediaStream) {
+    mediaStream.getTracks().forEach(t => t.stop());
+  }
+  mediaStream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode, width: { ideal: 640 }, height: { ideal: 480 } },
+    audio: false
+  });
+  selfieVideo.srcObject = mediaStream;
+  selfieVideo.classList.toggle("mirrored", facingMode === "user");
+  cameraOffPlaceholder.style.display = "none";
+  camEnabled = true;
+  camBtn.textContent = "Cam On";
+  camBtn.classList.add("active-toggle");
+  flipCamBtn.disabled = false;
+}
+
+async function toggleCall() {
   if (!callActive) {
     try {
-      mediaStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "user", width: 640, height: 480 },
-        audio: false
-      });
-      selfieVideo.srcObject = mediaStream;
+      await startCameraStream();
       callActive = true;
-      startCallBtn.textContent = "End Video Call";
-      startCallBtn.classList.add("active");
-      micToggleBtn.disabled = false;
-      lookNowBtn.disabled = false;
+      callStartTime = Date.now();
+      callTimer.classList.remove("hidden");
+      timerInterval = setInterval(updateCallTimer, 1000);
 
-      // Auto-enable continuous voice conversation
-      micActive = true;
-      micToggleBtn.textContent = "Mic: Live";
-      micToggleBtn.classList.add("listening");
-      if (recognition) {
-        try { recognition.start(); } catch {}
-      }
+      callToggleBtn.textContent = "End Call";
+      callToggleBtn.className = "ctrl-btn call-end";
+      micBtn.disabled = false;
+      camBtn.disabled = false;
+      lookBtn.disabled = false;
 
-      // Greet user right after selfie video locks in
-      setTimeout(() => sendVideoTurn("Hi Aria, I just joined the selfie video call!"), 900);
-    } catch (err) {
-      aiSubtitle.textContent = "Camera permission denied. Please allow selfie camera access.";
+      micEnabled = true;
+      micBtn.textContent = "Mic Live";
+      micBtn.classList.add("active-toggle");
+      resumeListeningIfReady();
+
+      setTimeout(() => {
+        sendTurn("Hi Aria! I just started our face-to-face selfie video call.", false);
+      }, 750);
+    } catch {
+      aiSubtitle.textContent = "Please allow camera access in your browser to start the selfie video call.";
     }
   } else {
     callActive = false;
-    micActive = false;
-    if (recognition) recognition.stop();
+    micEnabled = false;
+    camEnabled = false;
+    clearInterval(timerInterval);
+    callTimer.classList.add("hidden");
+    callTimer.textContent = "00:00";
+
+    if (recognition) { try { recognition.stop(); } catch {} }
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
     selfieVideo.srcObject = null;
-    startCallBtn.textContent = "Start Selfie Call";
-    startCallBtn.classList.remove("active");
-    micToggleBtn.disabled = true;
-    micToggleBtn.textContent = "Mic: Off";
-    micToggleBtn.classList.remove("listening");
-    lookNowBtn.disabled = true;
-    visionNote.textContent = "Selfie Vision: Call ended.";
+    cameraOffPlaceholder.style.display = "flex";
+
+    callToggleBtn.textContent = "Start Video Call";
+    callToggleBtn.className = "ctrl-btn call-start";
+    micBtn.disabled = true;
+    micBtn.textContent = "Mic Off";
+    micBtn.classList.remove("active-toggle");
+    camBtn.disabled = true;
+    camBtn.textContent = "Cam Off";
+    camBtn.classList.remove("active-toggle");
+    lookBtn.disabled = true;
+    flipCamBtn.disabled = true;
+    listeningState.textContent = "Call Ended";
+    listeningState.classList.remove("active");
+    visionBadge.textContent = "Selfie Vision: Offline";
   }
 }
 
-startCallBtn.addEventListener("click", toggleSelfieCall);
+callToggleBtn.addEventListener("click", toggleCall);
 
-micToggleBtn.addEventListener("click", () => {
-  micActive = !micActive;
-  if (micActive) {
-    micToggleBtn.textContent = "Mic: Live";
-    micToggleBtn.classList.add("listening");
-    if (recognition) { try { recognition.start(); } catch {} }
+micBtn.addEventListener("click", () => {
+  micEnabled = !micEnabled;
+  micBtn.textContent = micEnabled ? "Mic Live" : "Mic Muted";
+  micBtn.classList.toggle("active-toggle", micEnabled);
+  if (micEnabled) {
+    resumeListeningIfReady();
   } else {
-    micToggleBtn.textContent = "Mic: Muted";
-    micToggleBtn.classList.remove("listening");
-    if (recognition) recognition.stop();
+    if (recognition) { try { recognition.stop(); } catch {} }
+    listeningState.textContent = "Mic Muted";
+    listeningState.classList.remove("active");
   }
 });
 
-lookNowBtn.addEventListener("click", () => {
-  sendVideoTurn("Look closely at my selfie camera right now and tell me what you see.");
+camBtn.addEventListener("click", async () => {
+  if (!callActive) return;
+  if (camEnabled) {
+    if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
+    selfieVideo.srcObject = null;
+    cameraOffPlaceholder.style.display = "flex";
+    camEnabled = false;
+    camBtn.textContent = "Cam Off";
+    camBtn.classList.remove("active-toggle");
+    visionBadge.textContent = "Selfie Vision: Camera Paused";
+  } else {
+    try {
+      await startCameraStream();
+      visionBadge.textContent = "Selfie Vision: Active";
+    } catch {}
+  }
 });
 
-quickPromptForm.addEventListener("submit", (e) => {
+flipCamBtn.addEventListener("click", async () => {
+  facingMode = facingMode === "user" ? "environment" : "user";
+  try { await startCameraStream(); } catch {}
+});
+
+lookBtn.addEventListener("click", () => {
+  sendTurn("Look at my selfie camera right now and tell me what you notice!", false);
+});
+
+textForm.addEventListener("submit", (e) => {
   e.preventDefault();
-  const text = quickInput.value.trim();
-  if (!text) return;
-  quickInput.value = "";
-  sendVideoTurn(text);
+  const val = textInput.value.trim();
+  if (!val) return;
+  textInput.value = "";
+  if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+  anim.isSpeaking = false;
+  sendTurn(val, false);
 });
 
-// 60FPS Expressive Avatar Renderer
-function drawAvatar() {
-  state.t += 0.05;
-  ctx.clearRect(0, 0, avatarCanvas.width, avatarCanvas.height);
+// Memory Drawer
+memoryDrawerBtn.addEventListener("click", () => {
+  loadMemories();
+  memoryDrawer.classList.remove("hidden");
+});
+closeDrawerBtn.addEventListener("click", () => memoryDrawer.classList.add("hidden"));
+clearMemoryBtn.addEventListener("click", async () => {
+  await fetch("/api/memories", { method: "DELETE" });
+  renderMemories([]);
+});
 
-  state.blinkTimer++;
-  if (state.blinkTimer > 180) state.isBlinking = true;
-  if (state.blinkTimer > 190) { state.isBlinking = false; state.blinkTimer = 0; }
+// Draggable PiP
+let isDraggingPip = false, dragOffsetX = 0, dragOffsetY = 0;
+selfiePip.addEventListener("pointerdown", (e) => {
+  if (e.target === flipCamBtn) return;
+  isDraggingPip = true;
+  const rect = selfiePip.getBoundingClientRect();
+  dragOffsetX = e.clientX - rect.left;
+  dragOffsetY = e.clientY - rect.top;
+  selfiePip.setPointerCapture(e.pointerId);
+});
+selfiePip.addEventListener("pointermove", (e) => {
+  if (!isDraggingPip) return;
+  const parent = selfiePip.parentElement.getBoundingClientRect();
+  const x = Math.max(8, Math.min(parent.width - selfiePip.offsetWidth - 8, e.clientX - parent.left - dragOffsetX));
+  const y = Math.max(54, Math.min(parent.height - selfiePip.offsetHeight - 90, e.clientY - parent.top - dragOffsetY));
+  selfiePip.style.left = `${x}px`;
+  selfiePip.style.top = `${y}px`;
+  selfiePip.style.right = "auto";
+});
+selfiePip.addEventListener("pointerup", () => { isDraggingPip = false; });
 
-  let offsetX = 0;
-  let offsetY = Math.sin(state.t * 0.7) * 4;
-  let tilt = 0;
-  let scale = 1.0;
+// 60FPS Expressive Virtual Human Renderer
+function renderAvatar() {
+  anim.t += 0.045;
+  const w = avatarCanvas.clientWidth;
+  const h = avatarCanvas.clientHeight;
+  ctx.clearRect(0, 0, w, h);
 
-  if (state.gesture === "nod") offsetY += Math.sin(state.t * 4) * 10;
-  if (state.gesture === "head_tilt") tilt = 0.08;
-  if (state.gesture === "lean_forward") scale = 1.07;
-  if (state.gesture === "wave") offsetX = Math.sin(state.t * 2.5) * 6;
+  // Ambient Halo / Voice Pulse
+  const pulse = anim.isSpeaking ? 1 + Math.sin(anim.t * 8) * 0.06 : 1;
+  const auraColor = anim.isSpeaking ? "rgba(56, 189, 248, 0.20)" : "rgba(99, 102, 241, 0.11)";
+  const bgGrad = ctx.createRadialGradient(w * 0.5, h * 0.42, 20, w * 0.5, h * 0.42, Math.max(w, h) * 0.55 * pulse);
+  bgGrad.addColorStop(0, auraColor);
+  bgGrad.addColorStop(1, "rgba(4, 7, 15, 0)");
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, w, h);
 
+  // Natural Blinking
+  anim.blinkTimer++;
+  if (anim.blinkTimer > 175) anim.isBlinking = true;
+  if (anim.blinkTimer > 184) { anim.isBlinking = false; anim.blinkTimer = 0; }
+
+  // Gesture & Breathing Physics
+  let targetX = Math.sin(anim.t * 0.45) * 3;
+  let targetY = Math.sin(anim.t * 0.8) * 4;
+  let targetTilt = Math.sin(anim.t * 0.35) * 0.02;
+  let targetScale = 1.0;
+
+  if (anim.gesture === "nod") targetY += Math.sin(anim.t * 5) * 12;
+  if (anim.gesture === "head_tilt") targetTilt = 0.11;
+  if (anim.gesture === "lean_forward") targetScale = 1.08;
+  if (anim.gesture === "wave") targetX += Math.sin(anim.t * 3) * 7;
+  if (anim.gesture === "laugh") { targetY += Math.abs(Math.sin(anim.t * 7)) * -8; targetTilt = -0.05; }
+  if (anim.gesture === "shrug") { targetTilt = 0.07; targetY -= 5; }
+
+  anim.headX += (targetX - anim.headX) * 0.12;
+  anim.headY += (targetY - anim.headY) * 0.12;
+  anim.headTilt += (targetTilt - anim.headTilt) * 0.12;
+  anim.headScale += (targetScale - anim.headScale) * 0.12;
+
+  anim.eyeLookX = Math.sin(anim.t * 0.6) * 2.2;
+  anim.eyeLookY = Math.cos(anim.t * 0.5) * 1.4;
+
+  const baseScale = Math.min(w, h) / 480;
   ctx.save();
-  ctx.translate(avatarCanvas.width / 2 + offsetX, avatarCanvas.height / 2 + 10 + offsetY);
-  ctx.scale(scale, scale);
-  ctx.rotate(tilt);
+  ctx.translate(w * 0.5 + anim.headX, h * 0.44 + anim.headY);
+  ctx.scale(baseScale * anim.headScale, baseScale * anim.headScale);
+  ctx.rotate(anim.headTilt);
 
-  // Shoulders
-  ctx.fillStyle = "#1e3a8a";
+  // Back Hair
+  ctx.fillStyle = "#161e31";
   ctx.beginPath();
-  ctx.ellipse(0, 155, 130, 75, 0, Math.PI, 0);
+  ctx.ellipse(0, 15, 96, 128, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Shoulders & Jacket
+  const shoulderLift = anim.gesture === "shrug" ? -12 : 0;
+  const jacketGrad = ctx.createLinearGradient(0, 95, 0, 220);
+  jacketGrad.addColorStop(0, "#1d4ed8");
+  jacketGrad.addColorStop(1, "#0f172a");
+  ctx.fillStyle = jacketGrad;
+  ctx.beginPath();
+  ctx.ellipse(0, 175 + shoulderLift, 138, 82, 0, Math.PI, 0);
+  ctx.fill();
+
+  // Collar
+  ctx.fillStyle = "#e2e8f0";
+  ctx.beginPath();
+  ctx.moveTo(-34, 102 + shoulderLift);
+  ctx.lineTo(0, 148 + shoulderLift);
+  ctx.lineTo(34, 102 + shoulderLift);
+  ctx.closePath();
   ctx.fill();
 
   // Neck
-  ctx.fillStyle = "#e0ac69";
-  ctx.fillRect(-24, 70, 48, 50);
-
-  // Head
-  ctx.fillStyle = "#f1c27d";
+  ctx.fillStyle = "#d99b66";
+  ctx.fillRect(-23, 68, 46, 48);
+  ctx.fillStyle = "rgba(0,0,0,0.16)";
   ctx.beginPath();
-  ctx.ellipse(0, 0, 78, 98, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 82, 26, 14, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Hair
+  // Face Base
+  const skinGrad = ctx.createRadialGradient(-18, -22, 10, 0, 0, 105);
+  skinGrad.addColorStop(0, "#fbd3a8");
+  skinGrad.addColorStop(0.75, "#eab37e");
+  skinGrad.addColorStop(1, "#cf8e55");
+  ctx.fillStyle = skinGrad;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 76, 96, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Cheek Blush
+  ctx.fillStyle = (anim.emotion === "happy" || anim.emotion === "excited")
+    ? "rgba(244, 63, 94, 0.22)"
+    : "rgba(244, 63, 94, 0.10)";
+  ctx.beginPath();
+  ctx.ellipse(-42, 20, 16, 10, 0, 0, Math.PI * 2);
+  ctx.ellipse(42, 20, 16, 10, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Front Hair
   ctx.fillStyle = "#1e293b";
   ctx.beginPath();
-  ctx.ellipse(0, -38, 82, 68, 0, Math.PI, 0);
+  ctx.ellipse(0, -48, 80, 56, 0, Math.PI, 0);
+  ctx.quadraticCurveTo(45, -35, 76, -15);
+  ctx.quadraticCurveTo(20, -52, -76, -15);
   ctx.fill();
 
   // Eyebrows
   let browY = -26;
-  let browAngle = 0;
-  if (state.emotion === "curious") { browY = -32; browAngle = -0.15; }
-  if (state.emotion === "surprised" || state.emotion === "excited") browY = -36;
-  if (state.emotion === "thoughtful") browAngle = 0.12;
+  let browTilt = 0;
+  if (anim.emotion === "curious") { browY = -31; browTilt = -0.18; }
+  if (anim.emotion === "surprised" || anim.emotion === "excited") { browY = -35; }
+  if (anim.emotion === "thoughtful") { browTilt = 0.14; }
+  if (anim.emotion === "empathetic") { browY = -28; browTilt = 0.12; }
 
-  ctx.strokeStyle = "#0f172a";
-  ctx.lineWidth = 4;
+  ctx.strokeStyle = "#1e293b";
+  ctx.lineWidth = 4.2;
+  ctx.lineCap = "round";
   ctx.beginPath();
   ctx.moveTo(-45, browY);
-  ctx.lineTo(-18, browY + browAngle * 25);
-  ctx.moveTo(18, browY - browAngle * 25);
-  ctx.lineTo(45, browY);
+  ctx.quadraticCurveTo(-30, browY - 4, -16, browY + browTilt * 24);
+  ctx.moveTo(16, browY - browTilt * 24);
+  ctx.quadraticCurveTo(30, browY - 4, 45, browY);
   ctx.stroke();
 
   // Eyes
-  ctx.fillStyle = "#0f172a";
-  if (state.isBlinking) {
-    ctx.fillRect(-40, -8, 22, 3);
-    ctx.fillRect(18, -8, 22, 3);
-  } else {
-    ctx.beginPath();
-    ctx.arc(-30, -8, 7.5, 0, Math.PI * 2);
-    ctx.arc(30, -8, 7.5, 0, Math.PI * 2);
-    ctx.fill();
-  }
+  [-29, 29].forEach((ex) => {
+    if (anim.isBlinking) {
+      ctx.strokeStyle = "#1e293b";
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(ex - 12, -6);
+      ctx.quadraticCurveTo(ex, -2, ex + 12, -6);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.ellipse(ex, -7, 13, 9.5, 0, 0, Math.PI * 2);
+      ctx.fill();
 
-  // Mouth / Lip-Sync
-  if (state.isSpeaking) {
-    state.mouthOpen = Math.abs(Math.sin(state.t * 5.5)) * 15 + 3;
-  } else {
-    state.mouthOpen = 0;
-  }
+      ctx.fillStyle = "#0284c7";
+      ctx.beginPath();
+      ctx.arc(ex + anim.eyeLookX, -7 + anim.eyeLookY, 6.2, 0, Math.PI * 2);
+      ctx.fill();
 
-  ctx.fillStyle = "#7f1d1d";
-  ctx.strokeStyle = "#7f1d1d";
-  ctx.lineWidth = 3;
+      ctx.fillStyle = "#090d16";
+      ctx.beginPath();
+      ctx.arc(ex + anim.eyeLookX, -7 + anim.eyeLookY, 3.1, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(ex + anim.eyeLookX - 2, -9 + anim.eyeLookY, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  });
+
+  // Nose
+  ctx.strokeStyle = "rgba(161, 98, 55, 0.45)";
+  ctx.lineWidth = 2.5;
   ctx.beginPath();
-  if (state.isSpeaking) {
-    ctx.ellipse(0, 42, 19, state.mouthOpen, 0, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (state.emotion === "happy" || state.emotion === "excited") {
-    ctx.arc(0, 35, 22, 0.15 * Math.PI, 0.85 * Math.PI);
-    ctx.stroke();
+  ctx.moveTo(0, -2);
+  ctx.quadraticCurveTo(-4, 15, 2, 18);
+  ctx.stroke();
+
+  // Lip-Sync & Mouth
+  if (anim.isSpeaking) {
+    const wave = Math.abs(Math.sin(anim.t * 6.5)) * 11 + 3;
+    anim.mouthOpen += (wave - anim.mouthOpen) * 0.35;
   } else {
-    ctx.moveTo(-18, 42);
-    ctx.lineTo(18, 42);
-    ctx.stroke();
+    anim.mouthOpen += (0 - anim.mouthOpen) * 0.25;
   }
 
-  // Wave gesture
-  if (state.gesture === "wave") {
-    const waveAngle = Math.sin(state.t * 6) * 0.35;
-    ctx.save();
-    ctx.translate(125, 80);
-    ctx.rotate(waveAngle);
-    ctx.fillStyle = "#f1c27d";
+  ctx.save();
+  ctx.translate(0, 42);
+  if (anim.mouthOpen > 1.2) {
+    ctx.fillStyle = "#7f1d1d";
     ctx.beginPath();
-    ctx.ellipse(0, -25, 17, 25, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, 17, anim.mouthOpen, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillRect(-10, -anim.mouthOpen + 1, 20, Math.min(4, anim.mouthOpen * 0.5));
+  } else if (anim.emotion === "happy" || anim.emotion === "excited" || anim.gesture === "laugh") {
+    ctx.strokeStyle = "#991b1b";
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.arc(0, -6, 20, 0.15 * Math.PI, 0.85 * Math.PI);
+    ctx.stroke();
+  } else if (anim.emotion === "surprised") {
+    ctx.fillStyle = "#7f1d1d";
+    ctx.beginPath();
+    ctx.arc(0, 2, 8, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.strokeStyle = "#991b1b";
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(-16, 0);
+    ctx.quadraticCurveTo(0, 4, 16, 0);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Waving Hand
+  if (anim.gesture === "wave") {
+    const waveAngle = Math.sin(anim.t * 6.5) * 0.38;
+    ctx.save();
+    ctx.translate(124, 78);
+    ctx.rotate(waveAngle);
+    ctx.fillStyle = "#eab37e";
+    ctx.beginPath();
+    ctx.ellipse(0, -24, 16, 25, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
 
   ctx.restore();
-  requestAnimationFrame(drawAvatar);
+  requestAnimationFrame(renderAvatar);
 }
 
-setupSpeechRecognition();
-checkHealth();
-drawAvatar();
+initSpeechRecognition();
+checkServerStatus();
+loadMemories();
+renderAvatar();
