@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: ai-human-communicator-phase1
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: LLM_BASE_URL
+        value: https://api.x.ai/v1
+      - key: LLM_MODEL
+        value: grok-3-mini

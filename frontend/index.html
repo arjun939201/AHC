@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Phase 1: Single-Frame AI Human Communicator</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div>
+        <h1>AI Human Communicator <span class="badge">Phase 1</span></h1>
+        <p class="subtitle">Real-Time Expression, Gesture Timing & Episodic Memory</p>
+      </div>
+      <div id="status-pill" class="pill">Connecting...</div>
+    </header>
+
+    <main class="workspace">
+      <section class="stage-card">
+        <canvas id="avatarCanvas" width="480" height="440"></canvas>
+        <div class="telemetry-bar">
+          <span>Emotion: <strong id="emotionLabel">neutral</strong></span>
+          <span>Gesture: <strong id="gestureLabel">idle</strong></span>
+          <span>Voice: <strong id="voiceLabel">ready</strong></span>
+        </div>
+      </section>
+
+      <section class="interaction-card">
+        <div class="memory-box">
+          <h3>Episodic Memory Stream</h3>
+          <ul id="memoryList">
+            <li>No memories recorded yet. Start talking!</li>
+          </ul>
+        </div>
+
+        <div id="chatLog" class="chat-log"></div>
+
+        <form id="chatForm" class="controls">
+          <button type="button" id="micBtn" title="Speak with Microphone">Mic</button>
+          <input type="text" id="userInput" placeholder="Say something to Aria..." autocomplete="off" required />
+          <button type="submit" id="sendBtn">Send</button>
+        </form>
+      </section>
+    </main>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
