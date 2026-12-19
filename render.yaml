@@ -8,6 +8,6 @@ services:
       - key: PYTHON_VERSION
         value: 3.11.9
       - key: LLM_BASE_URL
-        value: https://api.x.ai/v1
+        value: https://api.groq.com/openai/v1
       - key: LLM_MODEL
-        value: grok-3-mini
+        value: meta-llama/llama-4-scout-17b-16e-instruct

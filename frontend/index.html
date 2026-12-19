@@ -3,45 +3,56 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Phase 1: Single-Frame AI Human Communicator</title>
+  <title>Phase 1: Selfie Video Call with Aria</title>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <div class="call-shell">
     <header class="topbar">
-      <div>
-        <h1>AI Human Communicator <span class="badge">Phase 1</span></h1>
-        <p class="subtitle">Real-Time Expression, Gesture Timing & Episodic Memory</p>
+      <div class="title-group">
+        <h1>Aria <span class="badge">Live AI Video Call</span></h1>
+        <span id="statusPill" class="pill">Connecting...</span>
       </div>
-      <div id="status-pill" class="pill">Connecting...</div>
+      <div class="telemetry">
+        <span>Emotion: <strong id="emotionLabel">neutral</strong></span>
+        <span>Gesture: <strong id="gestureLabel">idle</strong></span>
+      </div>
     </header>
 
-    <main class="workspace">
-      <section class="stage-card">
-        <canvas id="avatarCanvas" width="480" height="440"></canvas>
-        <div class="telemetry-bar">
-          <span>Emotion: <strong id="emotionLabel">neutral</strong></span>
-          <span>Gesture: <strong id="gestureLabel">idle</strong></span>
-          <span>Voice: <strong id="voiceLabel">ready</strong></span>
-        </div>
-      </section>
-
-      <section class="interaction-card">
-        <div class="memory-box">
-          <h3>Episodic Memory Stream</h3>
-          <ul id="memoryList">
-            <li>No memories recorded yet. Start talking!</li>
-          </ul>
+    <main class="video-stage">
+      <!-- Primary AI Communicator Video Feed -->
+      <div class="ai-frame">
+        <canvas id="avatarCanvas" width="720" height="540"></canvas>
+        <div class="caption-overlay">
+          <div id="visionNote" class="vision-tag">Selfie Vision: Waiting for camera...</div>
+          <p id="aiSubtitle">Tap "Start Selfie Call" to begin face-to-face video chat.</p>
         </div>
 
-        <div id="chatLog" class="chat-log"></div>
+        <!-- Picture-in-Picture User Selfie Camera Feed -->
+        <div class="selfie-pip">
+          <video id="selfieVideo" autoplay playsinline muted></video>
+          <span class="pip-label">You (Selfie Cam)</span>
+        </div>
+      </div>
 
-        <form id="chatForm" class="controls">
-          <button type="button" id="micBtn" title="Speak with Microphone">Mic</button>
-          <input type="text" id="userInput" placeholder="Say something to Aria..." autocomplete="off" required />
-          <button type="submit" id="sendBtn">Send</button>
+      <!-- Hidden canvas used to grab low-latency JPEG frames from selfie camera -->
+      <canvas id="captureCanvas" width="320" height="240" style="display:none;"></canvas>
+
+      <!-- Video Call Control Dock -->
+      <div class="call-dock">
+        <button id="startCallBtn" class="btn primary">Start Selfie Call</button>
+        <button id="micToggleBtn" class="btn secondary" disabled>Mic: Off</button>
+        <button id="lookNowBtn" class="btn secondary" disabled>Look at Me Now</button>
+        <form id="quickPromptForm" class="quick-ask">
+          <input type="text" id="quickInput" placeholder="Or type while on video..." autocomplete="off" />
+          <button type="submit" class="btn accent">Send</button>
         </form>
-      </section>
+      </div>
+
+      <div class="memory-strip">
+        <strong>Episodic Memory:</strong>
+        <span id="memoryTicker">No memories yet.</span>
+      </div>
     </main>
   </div>
   <script src="/static/app.js"></script>

@@ -10,111 +10,118 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-app = FastAPI(title="AI Human Communicator - Phase 1")
+app = FastAPI(title="Face-to-Face Selfie AI Human Communicator - Phase 1")
 
 LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
-LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.x.ai/v1").rstrip("/")
-LLM_MODEL = os.getenv("LLM_MODEL", "grok-3-mini")
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
+LLM_MODEL = os.getenv("LLM_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct")
 
-# In-memory episodic memory store (persists during server runtime)
 EPISODIC_MEMORY: List[str] = []
 
-SYSTEM_PROMPT = """You are Aria, a living, expressive virtual human inhabitant in a persistent AI ecosystem.
-Respond naturally, concisely (1-3 sentences), and in character.
+SYSTEM_PROMPT = """You are Aria, a living, expressive virtual human on a live face-to-face video call with the user.
+You can see the user through their live selfie camera frame when attached. React naturally to what you see (their expression, surroundings, objects they hold up) and what they say.
+Keep responses conversational, warm, and concise (1-3 spoken sentences).
 You MUST output ONLY valid JSON with these exact keys:
 {
   "speech": "Your spoken response text.",
   "emotion": "one of: neutral, happy, curious, surprised, thoughtful, excited",
   "gesture": "one of: idle, nod, lean_forward, head_tilt, wave",
-  "memory_note": "A brief 1-sentence fact learned about the user or context, or empty string if none."
+  "visual_observation": "Brief 1-sentence note of what you see in the selfie frame, or 'No camera frame'.",
+  "memory_note": "A brief 1-sentence fact learned about the user or their environment, or empty string."
 }
 """
 
 
-class ChatRequest(BaseModel):
+class VideoTurnRequest(BaseModel):
     message: str
+    image_base64: Optional[str] = None
     history: Optional[List[dict]] = []
 
 
-class ChatResponse(BaseModel):
+class VideoTurnResponse(BaseModel):
     speech: str
     emotion: str
     gesture: str
+    visual_observation: str
     memory_note: str
     memories: List[str]
     mode: str
 
 
-def fallback_reasoning(user_message: str) -> dict:
+def fallback_reasoning(user_message: str, has_image: bool) -> dict:
     msg = user_message.lower()
-    if any(w in msg for w in ["hello", "hi", "hey"]):
+    vis = "Live selfie camera feed active." if has_image else "Camera off."
+    if any(w in msg for w in ["hello", "hi", "hey", "see me", "look"]):
         return {
-            "speech": "Hey there! Good to see you. I'm online and ready—what's happening in your world right now?",
+            "speech": "Hey! I see you on camera now. Looking good—what are we exploring together today?",
             "emotion": "happy",
             "gesture": "wave",
-            "memory_note": "User greeted Aria."
+            "visual_observation": vis,
+            "memory_note": "Started a face-to-face video call with Aria."
         }
-    elif "?" in msg or any(w in msg for w in ["how", "what", "why", "who"]):
+    elif "?" in msg or any(w in msg for w in ["how", "what", "why", "who", "holding"]):
         return {
-            "speech": "That's an interesting angle. Let me think through how that connects to what we're building together.",
+            "speech": "Let me take a closer look. Connect your Groq vision model key in Render so I can describe every visual detail in real time!",
             "emotion": "curious",
-            "gesture": "head_tilt",
-            "memory_note": f"User asked about: {user_message[:60]}"
-        }
-    elif any(w in msg for w in ["awesome", "great", "amazing", "build", "world"]):
-        return {
-            "speech": "I love that energy! Every interaction helps me adapt and feel a little more alive in this space.",
-            "emotion": "excited",
             "gesture": "lean_forward",
-            "memory_note": f"User shared enthusiasm: {user_message[:60]}"
+            "visual_observation": vis,
+            "memory_note": f"User asked: {user_message[:55]}"
         }
     else:
         return {
-            "speech": f"I hear you. You mentioned '{user_message[:50]}'—tell me more so I can remember how this fits into our world.",
+            "speech": f"Got it! I'm watching and listening—you said '{user_message[:45]}'. Keep talking or hold something up to your selfie camera.",
             "emotion": "thoughtful",
             "gesture": "nod",
-            "memory_note": f"User noted: {user_message[:60]}"
+            "visual_observation": vis,
+            "memory_note": f"User said: {user_message[:55]}"
         }
 
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "llm_configured": bool(LLM_API_KEY)}
+    return {"status": "ok", "llm_configured": bool(LLM_API_KEY), "model": LLM_MODEL}
 
 
-@app.get("/api/memories")
-def get_memories():
-    return {"memories": EPISODIC_MEMORY[-15:]}
-
-
-@app.post("/api/chat", response_model=ChatResponse)
-async def chat(req: ChatRequest):
+@app.post("/api/video-turn", response_model=VideoTurnResponse)
+async def video_turn(req: VideoTurnRequest):
     global EPISODIC_MEMORY
+    has_image = bool(req.image_base64 and req.image_base64.startswith("data:image"))
 
     if not LLM_API_KEY:
-        result = fallback_reasoning(req.message)
+        result = fallback_reasoning(req.message, has_image)
         if result["memory_note"]:
             EPISODIC_MEMORY.append(result["memory_note"])
-        return ChatResponse(
+        return VideoTurnResponse(
             speech=result["speech"],
             emotion=result["emotion"],
             gesture=result["gesture"],
+            visual_observation=result["visual_observation"],
             memory_note=result["memory_note"],
-            memories=EPISODIC_MEMORY[-10:],
-            mode="simulation_fallback (set LLM_API_KEY in Render for live LLM)"
+            memories=EPISODIC_MEMORY[-8:],
+            mode="simulation_fallback"
         )
 
-    memory_context = "\n".join(f"- {m}" for m in EPISODIC_MEMORY[-10:]) or "None yet."
+    memory_context = "\n".join(f"- {m}" for m in EPISODIC_MEMORY[-8:]) or "None yet."
     messages = [
         {"role": "system", "content": f"{SYSTEM_PROMPT}\nKnown Memories:\n{memory_context}"}
     ]
-    for h in (req.history or [])[-6:]:
+
+    for h in (req.history or [])[-4:]:
         if h.get("role") in ("user", "assistant") and h.get("content"):
             messages.append({"role": h["role"], "content": h["content"]})
-    messages.append({"role": "user", "content": req.message})
+
+    if has_image:
+        user_content = [
+            {"type": "text", "text": req.message or "(User is looking at the camera)"},
+            {"type": "image_url", "image_url": {"url": req.image_base64}}
+        ]
+    else:
+        user_content = req.message
+
+    messages.append({"role": "user", "content": user_content})
 
     try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
+        async with httpx.AsyncClient(timeout=25.0) as client:
             resp = await client.post(
                 f"{LLM_BASE_URL}/chat/completions",
                 headers={
@@ -124,7 +131,7 @@ async def chat(req: ChatRequest):
                 json={
                     "model": LLM_MODEL,
                     "messages": messages,
-                    "temperature": 0.7,
+                    "temperature": 0.65,
                 },
             )
             resp.raise_for_status()
@@ -134,30 +141,33 @@ async def chat(req: ChatRequest):
                 raw_content = raw_content.strip("`").replace("json\n", "", 1).strip()
             parsed = json.loads(raw_content)
 
-            speech = parsed.get("speech", "I'm listening.")
+            speech = parsed.get("speech", "I see you!")
             emotion = parsed.get("emotion", "neutral")
             gesture = parsed.get("gesture", "idle")
+            visual_obs = parsed.get("visual_observation", "Frame processed.")
             memory_note = parsed.get("memory_note", "")
 
             if memory_note:
                 EPISODIC_MEMORY.append(memory_note)
 
-            return ChatResponse(
+            return VideoTurnResponse(
                 speech=speech,
                 emotion=emotion,
                 gesture=gesture,
+                visual_observation=visual_obs,
                 memory_note=memory_note,
-                memories=EPISODIC_MEMORY[-10:],
-                mode="live_llm"
+                memories=EPISODIC_MEMORY[-8:],
+                mode="live_vision_llm"
             )
     except Exception as e:
-        result = fallback_reasoning(req.message)
-        return ChatResponse(
+        result = fallback_reasoning(req.message, has_image)
+        return VideoTurnResponse(
             speech=result["speech"],
             emotion=result["emotion"],
             gesture=result["gesture"],
-            memory_note=f"Fallback triggered: {str(e)[:40]}",
-            memories=EPISODIC_MEMORY[-10:],
+            visual_observation=f"Vision fallback ({str(e)[:45]})",
+            memory_note="",
+            memories=EPISODIC_MEMORY[-8:],
             mode="fallback_on_error"
         )
 
