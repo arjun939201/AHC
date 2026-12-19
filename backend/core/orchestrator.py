@@ -198,8 +198,14 @@ class WorldOrchestrator:
                 ],
             }
 
+        variants = [
+            f"Got it—'{user_message[:45]}'. {char.name} updated {self.current_zone} around that. What's our next move?",
+            f"Interesting point about '{user_message[:45]}'. How do you want {char.name} to respond in this world?",
+            f"Logged in {self.current_zone}! Tell {char.name} what you want to explore or test next.",
+            f"Heard you clearly on '{user_message[:45]}'. Want a visual breakdown or a live camera scan next?",
+        ]
         return {
-            "speech": f"Got it! {char.name} logged that into our world state. Keep going—everything here adapts to you.",
+            "speech": random.choice(variants),
             "emotion": "empathetic",
             "gesture": "nod",
             "visual_observation": vis,

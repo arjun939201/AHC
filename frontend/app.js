@@ -235,8 +235,11 @@ function monitorCameraMotion() {
   requestAnimationFrame(monitorCameraMotion);
 }
 
+let ttsCooldownUntil = 0;
+
 function speakText(text) {
   if (!("speechSynthesis" in window)) return;
+  if (recognition) { try { recognition.stop(); } catch {} }
   window.speechSynthesis.cancel();
   const utter = new SpeechSynthesisUtterance(text);
   if (preferredVoice) utter.voice = preferredVoice;
@@ -251,12 +254,14 @@ function speakText(text) {
 
   utter.onend = () => {
     anim.isSpeaking = false;
-    resumeListeningIfReady();
+    ttsCooldownUntil = Date.now() + 1100;
+    setTimeout(resumeListeningIfReady, 1150);
   };
 
   utter.onerror = () => {
     anim.isSpeaking = false;
-    resumeListeningIfReady();
+    ttsCooldownUntil = Date.now() + 800;
+    setTimeout(resumeListeningIfReady, 850);
   };
 
   window.speechSynthesis.speak(utter);
@@ -284,6 +289,7 @@ async function sendTurn(userText, isAmbient = false, isCameraTrigger = false) {
   const frame = sampleSelfieFrame();
   if (userText && !isAmbient && !isCameraTrigger) {
     anim.history.push({ role: "user", content: userText });
+    aiSubtitle.innerHTML = `<span style="color:#38bdf8;font-weight:600;">You:</span> ${userText}`;
   }
 
   try {
@@ -308,7 +314,13 @@ async function sendTurn(userText, isAmbient = false, isCameraTrigger = false) {
     emotionLabel.textContent = anim.emotion;
     gestureLabel.textContent = anim.gesture;
     visionBadge.textContent = `Vision: ${data.visual_observation}`;
-    aiSubtitle.textContent = data.speech;
+    textInput.value = "";
+    const lastUserMsg = anim.history.filter(m => m.role === "user").slice(-1)[0]?.content;
+    if (lastUserMsg) {
+      aiSubtitle.innerHTML = `<div style="font-size:0.78rem;color:#94a3b8;margin-bottom:3px;"><strong style="color:#38bdf8;">You:</strong> ${lastUserMsg}</div><div><strong style="color:#e2e8f0;">${data.speaker_name || activeSpeakerName.textContent}:</strong> ${data.speech}</div>`;
+    } else {
+      aiSubtitle.textContent = data.speech;
+    }
 
     if (data.latency_ms > 0) {
       latencyChip.classList.remove("hidden");
@@ -379,20 +391,42 @@ function initSpeechRecognition() {
   recognition = new SpeechRecognition();
   recognition.lang = "en-US";
   recognition.continuous = false;
-  recognition.interimResults = false;
+  recognition.interimResults = true;
 
   recognition.onresult = (e) => {
-    const transcript = e.results[0][0].transcript.trim();
-    if (transcript) {
-      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
-      anim.isSpeaking = false;
-      sendTurn(transcript, false, false);
+    if (anim.isSpeaking || Date.now() < ttsCooldownUntil) return;
+
+    let interim = "";
+    let finalTranscript = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const piece = e.results[i][0].transcript;
+      if (e.results[i].isFinal) finalTranscript += piece;
+      else interim += piece;
+    }
+
+    if (interim) {
+      listeningState.textContent = "Hearing you...";
+      aiSubtitle.innerHTML = `<span style="color:#38bdf8;font-weight:600;">You:</span> ${interim}...`;
+    }
+
+    if (finalTranscript.trim()) {
+      const clean = finalTranscript.trim();
+      const lastAi = anim.history.filter(m => m.role === "assistant").slice(-1)[0]?.content || "";
+      if (lastAi && clean.toLowerCase().includes(lastAi.toLowerCase().slice(0, 25))) return;
+
+      aiSubtitle.innerHTML = `<span style="color:#38bdf8;font-weight:600;">You:</span> ${clean}`;
+      textInput.value = clean;
+      sendTurn(clean, false, false);
     }
   };
 
   recognition.onend = () => {
     if (callActive && micEnabled && !anim.isSpeaking && !isRequestInFlight) {
-      try { recognition.start(); } catch {}
+      setTimeout(() => {
+        if (callActive && micEnabled && !anim.isSpeaking && !isRequestInFlight && Date.now() >= ttsCooldownUntil) {
+          try { recognition.start(); } catch {}
+        }
+      }, 650);
     }
   };
 }
