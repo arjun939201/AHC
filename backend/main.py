@@ -1,10 +1,13 @@
 import logging
 import mimetypes
 
+mimetypes.init()
 mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("application/javascript", ".mjs")
 mimetypes.add_type("text/css", ".css")
+mimetypes.add_type("application/manifest+json", ".json")
 
-from fastapi import FastAPI, File, UploadFile
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -20,6 +23,20 @@ logger = logging.getLogger("aria.server")
 
 settings = get_settings()
 engine = ChatEngine()
+
+
+class TypedStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        lower = path.lower()
+        if lower.endswith((".js", ".mjs")):
+            response.headers["content-type"] = "application/javascript; charset=utf-8"
+        elif lower.endswith(".css"):
+            response.headers["content-type"] = "text/css; charset=utf-8"
+        elif lower.endswith(".json"):
+            response.headers["content-type"] = "application/json; charset=utf-8"
+        return response
+
 
 app = FastAPI(
     title=settings.app_name,
@@ -67,12 +84,13 @@ async def video_turn(req: VideoTurnRequest):
 
 
 @app.post("/api/transcribe")
-async def transcribe_audio(file: UploadFile = File(...)):
-    data = await file.read()
+async def transcribe_audio(request: Request):
+    data = await request.body()
+    content_type = request.headers.get("content-type", "audio/webm")
     text = await engine.transcribe_audio(
         data,
-        filename=file.filename or "speech.webm",
-        content_type=file.content_type or "audio/webm",
+        filename="speech.webm",
+        content_type=content_type,
     )
     return {"text": text}
 
@@ -108,7 +126,7 @@ async def global_exception_handler(request, exc):
     )
 
 
-app.mount("/static", StaticFiles(directory="frontend"), name="static")
+app.mount("/static", TypedStaticFiles(directory="frontend"), name="static")
 
 
 @app.get("/")
