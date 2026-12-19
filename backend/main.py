@@ -4,9 +4,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 
-from backend.core.config import get_settings
-from backend.schemas.chat import VideoTurnRequest, VideoTurnResponse
-from backend.core.orchestrator import ChatOrchestrator
+from backend.config import get_settings
+from backend.llm import ChatEngine, VideoTurnRequest, VideoTurnResponse
 
 logging.basicConfig(
     level=logging.INFO,
@@ -15,7 +14,7 @@ logging.basicConfig(
 logger = logging.getLogger("aria.server")
 
 settings = get_settings()
-orchestrator = ChatOrchestrator()
+engine = ChatEngine()
 
 app = FastAPI(
     title=settings.app_name,
@@ -40,31 +39,31 @@ def health():
         "version": s.app_version,
         "llm_configured": bool(s.resolved_api_key),
         "groq_model": s.groq_model,
-        "last_used_model": orchestrator.last_used_model,
-        "last_api_error": orchestrator.last_api_error,
-        "memory_count": len(orchestrator.memory.get_recent_memories(50)),
+        "last_used_model": engine.last_used_model,
+        "last_api_error": engine.last_api_error,
+        "memory_count": len(engine.memory.list_recent(50)),
     }
 
 
 @app.get("/api/memories")
 def list_memories():
-    return {"memories": orchestrator.memory.get_recent_memories(15)}
+    return {"memories": engine.memory.list_recent(15)}
 
 
 @app.delete("/api/memories")
 def reset_memories():
-    orchestrator.memory.clear_all()
+    engine.memory.clear()
     return {"status": "cleared", "memories": []}
 
 
 @app.post("/api/video-turn", response_model=VideoTurnResponse)
 async def video_turn(req: VideoTurnRequest):
-    return await orchestrator.process_turn(req)
+    return await engine.process_turn(req)
 
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request, exc):
-    logger.exception(f"Unhandled error: {exc}")
+    logger.exception("Unhandled error: %s", exc)
     return JSONResponse(
         status_code=200,
         content={
@@ -73,7 +72,7 @@ async def global_exception_handler(request, exc):
             "gesture": "head_tilt",
             "visual_observation": "Reconnected",
             "memory_note": "",
-            "memories": orchestrator.memory.get_recent_memories(10),
+            "memories": engine.memory.list_recent(10),
             "mode": "error_recovered",
             "latency_ms": 0,
         },
