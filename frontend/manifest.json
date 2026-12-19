@@ -1,0 +1,9 @@
+{
+  "name": "Aria — Live Video Chat",
+  "short_name": "Aria",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#04070f",
+  "theme_color": "#04070f",
+  "icons": []
+}

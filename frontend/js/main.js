@@ -13,6 +13,7 @@ const callTimer = document.getElementById("callTimer");
 const menuToggleBtn = document.getElementById("menuToggleBtn");
 const overflowMenu = document.getElementById("overflowMenu");
 const toneSelect = document.getElementById("toneSelect");
+const toggleHdVoiceBtn = document.getElementById("toggleHdVoiceBtn");
 const toggleDebugBtn = document.getElementById("toggleDebugBtn");
 const telemetryPills = document.getElementById("telemetryPills");
 
@@ -182,7 +183,7 @@ async function sendTurn(userText, isAmbient = false) {
     anim.history.push({ role: "assistant", content: data.speech });
     appendMessage("assistant", data.speech);
     renderMemories(data.memories);
-    media.speak(data.speech);
+    await media.speak(data.speech);
 
     setTimeout(() => {
       anim.gesture = "idle";
@@ -209,18 +210,24 @@ document.addEventListener("click", (e) => {
   }
 });
 
+toggleHdVoiceBtn.addEventListener("click", () => {
+  media.hdVoiceEnabled = !media.hdVoiceEnabled;
+  toggleHdVoiceBtn.textContent = media.hdVoiceEnabled ? "HD Voice: On" : "HD Voice: Off";
+});
+
 toggleDebugBtn.addEventListener("click", () => {
   debugVisible = !debugVisible;
   telemetryPills.classList.toggle("hidden", !debugVisible);
   toggleDebugBtn.textContent = debugVisible ? "Telemetry: On" : "Telemetry: Off";
 });
 
-// Call Lifecycle
+// Call Lifecycle (One-Time Greeting Guard)
 callToggleBtn.addEventListener("click", async () => {
   if (!media.callActive) {
     try {
       await media.startCamera();
       media.callActive = true;
+      media.hasGreeted = false;
       callStartTime = Date.now();
       callTimer.classList.remove("hidden");
       timerInterval = setInterval(updateCallTimer, 1000);
@@ -240,13 +247,17 @@ callToggleBtn.addEventListener("click", async () => {
       camBtn.classList.add("active-toggle");
 
       media.resumeListening();
-      setTimeout(() => sendTurn("Hey Aria!", false), 650);
+      if (!media.hasGreeted) {
+        media.hasGreeted = true;
+        setTimeout(() => sendTurn("Hey Aria!", false), 650);
+      }
     } catch {
       appendMessage("assistant", "Please allow camera access in your browser to start the video call.");
     }
   } else {
     media.callActive = false;
     media.micEnabled = false;
+    media.hasGreeted = false;
     anim.isListeningUser = false;
     anim.isThinking = false;
     clearInterval(timerInterval);

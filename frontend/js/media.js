@@ -20,6 +20,7 @@ export class MediaController {
     this.callActive = false;
     this.micEnabled = false;
     this.camEnabled = false;
+    this.hdVoiceEnabled = false;
     this.facingMode = "user";
     this.mediaStream = null;
     this.recognition = null;
@@ -28,7 +29,12 @@ export class MediaController {
     this.ttsCooldownUntil = 0;
     this.lastSentSpeech = "";
     this.lastSentAt = 0;
+    this.hasGreeted = false;
+
     this.faceDetector = null;
+    this.mpLandmarker = null;
+    this.activeAudio = null;
+    this.audioCtx = null;
 
     if ("FaceDetector" in window) {
       try {
@@ -39,6 +45,28 @@ export class MediaController {
     this._initVoice();
     this._initSpeechRecognition();
     this._startFaceTrackLoop();
+    this._loadMediaPipeAsync();
+  }
+
+  async _loadMediaPipeAsync() {
+    try {
+      const vision = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm");
+      const fileset = await vision.FilesetResolver.forVisionTasks(
+        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+      );
+      this.mpLandmarker = await vision.FaceLandmarker.createFromOptions(fileset, {
+        baseOptions: {
+          modelAssetPath:
+            "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+          delegate: "GPU"
+        },
+        outputFaceBlendshapes: true,
+        runningMode: "VIDEO",
+        numFaces: 1
+      });
+    } catch {
+      // Falls back seamlessly to native FaceDetector / center gaze
+    }
   }
 
   _initVoice() {
@@ -134,11 +162,86 @@ export class MediaController {
     }
   }
 
-  speak(text) {
-    if (!("speechSynthesis" in window)) return;
+  async speak(text) {
     this.stopListening();
-    window.speechSynthesis.cancel();
+    this.cancelSpeech();
 
+    if (this.hdVoiceEnabled) {
+      try {
+        const res = await fetch("/api/speak", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text })
+        });
+        if (res.status === 200) {
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          await this._playAudioWithLipSync(url);
+          return;
+        }
+      } catch {}
+    }
+
+    this._speakBrowserTts(text);
+  }
+
+  async _playAudioWithLipSync(url) {
+    const audio = new Audio(url);
+    this.activeAudio = audio;
+    let raf = null;
+
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!this.audioCtx) this.audioCtx = new AudioCtx();
+      if (this.audioCtx.state === "suspended") await this.audioCtx.resume();
+      const src = this.audioCtx.createMediaElementSource(audio);
+      const analyser = this.audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      src.connect(analyser);
+      analyser.connect(this.audioCtx.destination);
+      const data = new Uint8Array(analyser.frequencyBinCount);
+
+      const pump = () => {
+        if (!anim.isSpeaking) return;
+        analyser.getByteFrequencyData(data);
+        let sum = 0;
+        for (let i = 0; i < 24; i++) sum += data[i];
+        anim.audioLevel = sum / (24 * 255);
+        raf = requestAnimationFrame(pump);
+      };
+      audio.onplay = () => {
+        anim.isSpeaking = true;
+        anim.isListeningUser = false;
+        anim.isThinking = false;
+        this.onListeningStateChange("Aria Speaking", false);
+        pump();
+      };
+    } catch {
+      audio.onplay = () => {
+        anim.isSpeaking = true;
+        anim.syllablePulse = 1.1;
+        this.onListeningStateChange("Aria Speaking", false);
+      };
+    }
+
+    const cleanup = () => {
+      if (raf) cancelAnimationFrame(raf);
+      anim.isSpeaking = false;
+      anim.audioLevel = 0;
+      anim.syllablePulse = 0;
+      URL.revokeObjectURL(url);
+      this.activeAudio = null;
+      this.ttsCooldownUntil = Date.now() + 1000;
+      setTimeout(() => this.resumeListening(), 1050);
+    };
+
+    audio.onended = cleanup;
+    audio.onerror = cleanup;
+    await audio.play();
+  }
+
+  _speakBrowserTts(text) {
+    if (!("speechSynthesis" in window)) return;
     const utter = new SpeechSynthesisUtterance(text);
     if (this.preferredVoice) utter.voice = this.preferredVoice;
     utter.rate = 1.03;
@@ -174,8 +277,13 @@ export class MediaController {
   }
 
   cancelSpeech() {
+    if (this.activeAudio) {
+      try { this.activeAudio.pause(); } catch {}
+      this.activeAudio = null;
+    }
     if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     anim.isSpeaking = false;
+    anim.audioLevel = 0;
   }
 
   async startCamera() {
@@ -200,6 +308,7 @@ export class MediaController {
     this.selfieVideo.srcObject = null;
     this.cameraOffPlaceholder.style.display = "flex";
     this.camEnabled = false;
+    anim.userSmiling = false;
   }
 
   async flipCamera() {
@@ -207,7 +316,6 @@ export class MediaController {
     await this.startCamera();
   }
 
-  // Compact 320x240 JPEG at 0.55 quality keeps payloads <18KB for sub-800ms vision latency
   sampleFrame() {
     if (!this.callActive || !this.camEnabled || !this.selfieVideo.videoWidth) return null;
     this.captureCtx.drawImage(this.selfieVideo, 0, 0, this.captureCanvas.width, this.captureCanvas.height);
@@ -215,24 +323,44 @@ export class MediaController {
   }
 
   async _startFaceTrackLoop() {
+    let lastVideoTime = -1;
     const tick = async () => {
-      if (this.callActive && this.camEnabled && this.selfieVideo.videoWidth && this.faceDetector) {
-        try {
-          const faces = await this.faceDetector.detect(this.selfieVideo);
-          if (faces && faces.length > 0) {
-            const box = faces[0].boundingBox;
-            const cx = (box.x + box.width * 0.5) / this.selfieVideo.videoWidth;
-            const cy = (box.y + box.height * 0.5) / this.selfieVideo.videoHeight;
-            const mirrorSign = this.facingMode === "user" ? -1 : 1;
-            anim.trackedUserX = (cx - 0.5) * 6.5 * mirrorSign;
-            anim.trackedUserY = (cy - 0.5) * 4.5;
-          }
-        } catch {}
+      if (this.callActive && this.camEnabled && this.selfieVideo.videoWidth) {
+        const mirrorSign = this.facingMode === "user" ? -1 : 1;
+        if (this.mpLandmarker && this.selfieVideo.currentTime !== lastVideoTime) {
+          lastVideoTime = this.selfieVideo.currentTime;
+          try {
+            const res = this.mpLandmarker.detectForVideo(this.selfieVideo, performance.now());
+            if (res.faceLandmarks && res.faceLandmarks.length > 0) {
+              const nose = res.faceLandmarks[0][1];
+              anim.trackedUserX = (nose.x - 0.5) * 7.0 * mirrorSign;
+              anim.trackedUserY = (nose.y - 0.5) * 4.8;
+            }
+            if (res.faceBlendshapes && res.faceBlendshapes.length > 0) {
+              const cats = res.faceBlendshapes[0].categories || [];
+              const smileL = cats.find(c => c.categoryName === "mouthSmileLeft")?.score || 0;
+              const smileR = cats.find(c => c.categoryName === "mouthSmileRight")?.score || 0;
+              anim.userSmiling = (smileL + smileR) * 0.5 > 0.42;
+            }
+          } catch {}
+        } else if (this.faceDetector) {
+          try {
+            const faces = await this.faceDetector.detect(this.selfieVideo);
+            if (faces && faces.length > 0) {
+              const box = faces[0].boundingBox;
+              const cx = (box.x + box.width * 0.5) / this.selfieVideo.videoWidth;
+              const cy = (box.y + box.height * 0.5) / this.selfieVideo.videoHeight;
+              anim.trackedUserX = (cx - 0.5) * 6.5 * mirrorSign;
+              anim.trackedUserY = (cy - 0.5) * 4.5;
+            }
+          } catch {}
+        }
       } else {
         anim.trackedUserX *= 0.85;
         anim.trackedUserY *= 0.85;
+        anim.userSmiling = false;
       }
-      setTimeout(tick, 220);
+      setTimeout(tick, 140);
     };
     tick();
   }

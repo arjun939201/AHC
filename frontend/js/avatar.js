@@ -7,6 +7,7 @@ export const anim = {
   isThinking: false,
   ackNod: 0,
   syllablePulse: 0,
+  audioLevel: 0,
   mouthOpen: 0,
   blinkTimer: 0,
   nextBlinkAt: 160,
@@ -19,6 +20,7 @@ export const anim = {
   eyeLookY: 0,
   trackedUserX: 0,
   trackedUserY: 0,
+  userSmiling: false,
   history: []
 };
 
@@ -42,6 +44,9 @@ export function initAvatarRenderer(canvas) {
     const h = canvas.clientHeight;
     ctx.clearRect(0, 0, w, h);
 
+    // Center Aria in the open stage space next to the left chat panel on wide screens
+    const centerX = w > 768 ? w * 0.56 : w * 0.5;
+
     // State-responsive ambient halo
     const pulse = anim.isSpeaking ? 1 + Math.sin(anim.t * 8) * 0.05 : 1;
     const auraColor = anim.isSpeaking
@@ -51,7 +56,7 @@ export function initAvatarRenderer(canvas) {
       : anim.isThinking
       ? "rgba(168, 85, 247, 0.16)"
       : "rgba(99, 102, 241, 0.09)";
-    const bgGrad = ctx.createRadialGradient(w * 0.5, h * 0.42, 20, w * 0.5, h * 0.42, Math.max(w, h) * 0.55 * pulse);
+    const bgGrad = ctx.createRadialGradient(centerX, h * 0.42, 20, centerX, h * 0.42, Math.max(w, h) * 0.55 * pulse);
     bgGrad.addColorStop(0, auraColor);
     bgGrad.addColorStop(1, "rgba(4, 7, 15, 0)");
     ctx.fillStyle = bgGrad;
@@ -82,11 +87,12 @@ export function initAvatarRenderer(canvas) {
       targetY -= 2;
     } else if (anim.isListeningUser) {
       targetScale = 1.045;
-      targetTilt = 0.035;
+      targetTilt = 0.035 + anim.trackedUserX * 0.006;
       targetY += anim.ackNod * 7.5;
     } else if (anim.isSpeaking) {
       targetScale = 1.03;
-      targetY += (anim.syllablePulse - 0.75) * 6.5;
+      const beat = anim.audioLevel > 0.02 ? anim.audioLevel * 14 : (anim.syllablePulse - 0.75) * 6.5;
+      targetY += beat;
     }
 
     if (anim.gesture === "nod") targetY += Math.sin(anim.t * 5.5) * 9;
@@ -105,7 +111,7 @@ export function initAvatarRenderer(canvas) {
 
     const baseScale = Math.min(w, h) / 480;
     ctx.save();
-    ctx.translate(w * 0.5 + anim.headX, h * 0.44 + anim.headY);
+    ctx.translate(centerX + anim.headX, h * 0.44 + anim.headY);
     ctx.scale(baseScale * anim.headScale, baseScale * anim.headScale);
     ctx.rotate(anim.headTilt);
 
@@ -153,7 +159,7 @@ export function initAvatarRenderer(canvas) {
     ctx.fill();
 
     // Cheek Blush
-    ctx.fillStyle = (anim.emotion === "happy" || anim.emotion === "excited")
+    ctx.fillStyle = (anim.emotion === "happy" || anim.emotion === "excited" || anim.userSmiling)
       ? "rgba(244, 63, 94, 0.22)"
       : "rgba(244, 63, 94, 0.10)";
     ctx.beginPath();
@@ -229,11 +235,16 @@ export function initAvatarRenderer(canvas) {
     ctx.quadraticCurveTo(-4, 15, 2, 18);
     ctx.stroke();
 
-    // Lip-Sync & Mouth
+    // Lip-Sync & Mouth (Web Audio waveform when HD voice active, or word-boundary cadence)
     if (anim.isSpeaking) {
-      anim.syllablePulse = Math.max(0.75, anim.syllablePulse * 0.94);
-      const wave = (Math.abs(Math.sin(anim.t * 6.8)) * 10 + 2.5) * anim.syllablePulse;
-      anim.mouthOpen += (wave - anim.mouthOpen) * 0.38;
+      if (anim.audioLevel > 0.015) {
+        const targetMouth = Math.min(14, anim.audioLevel * 48);
+        anim.mouthOpen += (targetMouth - anim.mouthOpen) * 0.45;
+      } else {
+        anim.syllablePulse = Math.max(0.75, anim.syllablePulse * 0.94);
+        const wave = (Math.abs(Math.sin(anim.t * 6.8)) * 10 + 2.5) * anim.syllablePulse;
+        anim.mouthOpen += (wave - anim.mouthOpen) * 0.38;
+      }
     } else {
       anim.mouthOpen += (0 - anim.mouthOpen) * 0.25;
     }
@@ -247,7 +258,7 @@ export function initAvatarRenderer(canvas) {
       ctx.fill();
       ctx.fillStyle = "#f8fafc";
       ctx.fillRect(-10, -anim.mouthOpen + 1, 20, Math.min(4, anim.mouthOpen * 0.5));
-    } else if (anim.isListeningUser) {
+    } else if (anim.isListeningUser || anim.userSmiling) {
       ctx.strokeStyle = "#991b1b";
       ctx.lineWidth = 3.2;
       ctx.beginPath();
@@ -291,7 +302,6 @@ export function initAvatarRenderer(canvas) {
     rafId = requestAnimationFrame(renderFrame);
   }
 
-  // Save battery/GPU when tab is hidden or screen locked
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       if (rafId) {

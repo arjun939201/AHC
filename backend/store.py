@@ -4,7 +4,7 @@ import logging
 from pathlib import Path
 from typing import List
 
-logger = logging.getLogger("aria.memory")
+logger = logging.getLogger("aria.store")
 
 DATA_DIR = Path("data")
 DATA_DIR.mkdir(exist_ok=True)

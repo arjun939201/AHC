@@ -9,7 +9,7 @@ def test_health_endpoint():
     assert res.status_code == 200
     data = res.json()
     assert data["status"] == "ok"
-    assert "version" in data
+    assert data["version"] == "13.0.0"
 
 
 def test_video_turn_text_fallback():

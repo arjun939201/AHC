@@ -56,9 +56,14 @@ class VideoTurnResponse(BaseModel):
     latency_ms: int
 
 
+class SpeakRequest(BaseModel):
+    text: str
+    voice: Optional[str] = None
+
+
 SYSTEM_PROMPT = """You are Aria, a warm, natural, emotionally expressive human friend on a live face-to-face video call.
 Just chat normally and casually like a real person on FaceTime—never mention virtual worlds, zones, scores, simulations, or AI system rules.
-Never repeat phrasing you used in recent turns.
+Never repeat a greeting or phrase you already said in recent turns.
 If a selfie camera frame is attached, react naturally to what you see (their expression, room, or anything they hold up).
 Note on camera orientation: the user's selfie webcam preview is horizontally mirrored, so the left side of the image corresponds to the user's physical right side, and the right side of the image corresponds to the user's physical left side.
 Keep replies conversational, grounded, and concise (1-2 natural spoken sentences, under 36 words).
@@ -79,7 +84,7 @@ MODEL_CACHE_SECONDS = 300
 
 def _is_text_model(model: str) -> bool:
     m = model.lower()
-    blocked = ("prompt-guard", "guard", "safeguard", "moderation", "whisper", "tts", "embed", "rerank")
+    blocked = ("prompt-guard", "guard", "safeguard", "moderation", "whisper", "tts", "embed", "rerank", "orpheus")
     if any(x in m for x in blocked):
         return False
     return any(x in m for x in ("gpt-oss", "llama-3", "llama-4", "qwen", "mixtral", "gemma"))
@@ -210,6 +215,52 @@ class ChatEngine:
             data = r.json()
             return data["choices"][0]["message"]["content"]
 
+    async def transcribe_audio(self, audio_bytes: bytes, filename: str = "speech.webm", content_type: str = "audio/webm") -> str:
+        s = get_settings()
+        api_key = s.resolved_api_key
+        if not api_key or not audio_bytes:
+            return ""
+        async with httpx.AsyncClient(timeout=min(s.request_timeout, 15.0)) as client:
+            r = await client.post(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                data={
+                    "model": s.groq_transcription_model,
+                    "language": "en",
+                    "response_format": "json",
+                },
+                files={"file": (filename, audio_bytes, content_type)},
+            )
+            if r.is_error:
+                logger.warning("Groq Whisper error: %s %s", r.status_code, r.text[:200])
+                return ""
+            return str(r.json().get("text") or "").strip()
+
+    async def synthesize_speech(self, text: str, voice: str | None = None) -> bytes | None:
+        s = get_settings()
+        api_key = s.resolved_api_key
+        clean_text = (text or "").strip()[:320]
+        if not api_key or not clean_text:
+            return None
+        async with httpx.AsyncClient(timeout=min(s.request_timeout, 15.0)) as client:
+            r = await client.post(
+                "https://api.groq.com/openai/v1/audio/speech",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": s.groq_tts_model,
+                    "voice": voice or s.groq_tts_voice,
+                    "input": clean_text,
+                    "response_format": "wav",
+                },
+            )
+            if r.is_error:
+                logger.warning("Groq TTS error: %s %s", r.status_code, r.text[:200])
+                return None
+            return r.content
+
     def fallback_reply(self, user_message: str, has_image: bool) -> dict:
         msg = (user_message or "").strip()
         low = msg.lower()
@@ -258,9 +309,15 @@ class ChatEngine:
             return self._finalize(parsed, "simulation_mode", t0, has_image)
 
         memory_block = "\n".join(f"- {m}" for m in memories) if memories else "None yet."
+        recent_block = (
+            "\n".join(f"- {line}" for line in list(self._recent_replies)[-4:])
+            if self._recent_replies
+            else "None yet."
+        )
         system_content = (
             f"{SYSTEM_PROMPT}\n"
             f"Conversational vibe: {req.persona_tone}.\n"
+            f"Your recent spoken lines (do NOT repeat these):\n{recent_block}\n"
             f"Things you remember about the user:\n{memory_block}"
         )
 

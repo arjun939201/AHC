@@ -1,11 +1,16 @@
 import logging
-from fastapi import FastAPI
+import mimetypes
+
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
+
+from fastapi import FastAPI, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from backend.config import get_settings
-from backend.llm import ChatEngine, VideoTurnRequest, VideoTurnResponse
+from backend.llm import ChatEngine, SpeakRequest, VideoTurnRequest, VideoTurnResponse
 
 logging.basicConfig(
     level=logging.INFO,
@@ -59,6 +64,30 @@ def reset_memories():
 @app.post("/api/video-turn", response_model=VideoTurnResponse)
 async def video_turn(req: VideoTurnRequest):
     return await engine.process_turn(req)
+
+
+@app.post("/api/transcribe")
+async def transcribe_audio(file: UploadFile = File(...)):
+    data = await file.read()
+    text = await engine.transcribe_audio(
+        data,
+        filename=file.filename or "speech.webm",
+        content_type=file.content_type or "audio/webm",
+    )
+    return {"text": text}
+
+
+@app.post("/api/speak")
+async def speak_audio(req: SpeakRequest):
+    audio = await engine.synthesize_speech(req.text, voice=req.voice)
+    if not audio:
+        return Response(status_code=204)
+    return Response(content=audio, media_type="audio/wav")
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return Response(status_code=204)
 
 
 @app.exception_handler(Exception)
