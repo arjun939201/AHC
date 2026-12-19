@@ -13,7 +13,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from backend.config import get_settings
-from backend.memory import MemoryStore
+from backend.store import MemoryStore
 
 logger = logging.getLogger("aria.llm")
 

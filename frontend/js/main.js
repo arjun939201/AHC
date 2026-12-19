@@ -22,18 +22,20 @@ const latencyChip = document.getElementById("latencyChip");
 const latencyLabel = document.getElementById("latencyLabel");
 const visionBadge = document.getElementById("visionBadge");
 const listeningState = document.getElementById("listeningState");
-const liveCaption = document.getElementById("liveCaption");
+
+const leftChatPanel = document.getElementById("leftChatPanel");
 const chatTranscript = document.getElementById("chatTranscript");
+const liveSpeechPreview = document.getElementById("liveSpeechPreview");
+const textForm = document.getElementById("textForm");
+const textInput = document.getElementById("textInput");
 
 const callToggleBtn = document.getElementById("callToggleBtn");
 const micBtn = document.getElementById("micBtn");
 const camBtn = document.getElementById("camBtn");
 const lookBtn = document.getElementById("lookBtn");
 const flipCamBtn = document.getElementById("flipCamBtn");
-const keyboardToggleBtn = document.getElementById("keyboardToggleBtn");
+const chatToggleBtn = document.getElementById("chatToggleBtn");
 const clearChatBtn = document.getElementById("clearChatBtn");
-const textForm = document.getElementById("textForm");
-const textInput = document.getElementById("textInput");
 
 const memoryDrawerBtn = document.getElementById("memoryDrawerBtn");
 const memoryDrawer = document.getElementById("memoryDrawer");
@@ -52,11 +54,12 @@ const media = new MediaController({
   captureCanvas,
   cameraOffPlaceholder,
   onInterimSpeech: (text) => {
-    liveCaption.textContent = `You: ${text}...`;
-    liveCaption.classList.add("interim");
+    liveSpeechPreview.textContent = `You: ${text}...`;
+    liveSpeechPreview.classList.remove("hidden");
   },
   onFinalSpeech: (cleanText) => {
-    liveCaption.classList.remove("interim");
+    liveSpeechPreview.classList.add("hidden");
+    liveSpeechPreview.textContent = "";
     sendTurn(cleanText, false);
   },
   onListeningStateChange: (label, isActive) => {
@@ -75,23 +78,17 @@ function escapeHtml(str) {
   return div.innerHTML;
 }
 
-function appendDrawerLog(role, text) {
+function appendMessage(role, text) {
   if (!text) return;
   const div = document.createElement("div");
   div.className = role === "user" ? "msg-line user-line" : "msg-line ai-line";
   const prefix = role === "user" ? "You: " : "Aria: ";
   div.innerHTML = `<strong>${prefix}</strong>${escapeHtml(text)}`;
   chatTranscript.appendChild(div);
-  while (chatTranscript.children.length > 24) {
+  while (chatTranscript.children.length > 40) {
     chatTranscript.removeChild(chatTranscript.firstChild);
   }
   chatTranscript.scrollTop = chatTranscript.scrollHeight;
-}
-
-function setCaption(role, text) {
-  liveCaption.classList.remove("interim");
-  const prefix = role === "user" ? "You: " : "";
-  liveCaption.textContent = `${prefix}${text}`;
 }
 
 function updateCallTimer() {
@@ -145,14 +142,15 @@ async function sendTurn(userText, isAmbient = false) {
   anim.isThinking = true;
   media.stopListening();
 
+  liveSpeechPreview.classList.add("hidden");
+  liveSpeechPreview.textContent = "";
   listeningState.textContent = "Thinking...";
   listeningState.classList.remove("active");
 
   const frame = media.sampleFrame();
   if (cleanUser && !isAmbient) {
     anim.history.push({ role: "user", content: cleanUser });
-    appendDrawerLog("user", cleanUser);
-    setCaption("user", cleanUser);
+    appendMessage("user", cleanUser);
   }
 
   try {
@@ -182,8 +180,7 @@ async function sendTurn(userText, isAmbient = false) {
     }
 
     anim.history.push({ role: "assistant", content: data.speech });
-    appendDrawerLog("assistant", data.speech);
-    setCaption("assistant", data.speech);
+    appendMessage("assistant", data.speech);
     renderMemories(data.memories);
     media.speak(data.speech);
 
@@ -193,9 +190,7 @@ async function sendTurn(userText, isAmbient = false) {
     }, 3400);
   } catch {
     anim.isThinking = false;
-    const errMsg = "Sorry, signal glitched—say that again?";
-    appendDrawerLog("assistant", errMsg);
-    setCaption("assistant", errMsg);
+    appendMessage("assistant", "Sorry, signal glitched—say that again?");
     media.resumeListening();
   } finally {
     media.isRequestInFlight = false;
@@ -230,7 +225,6 @@ callToggleBtn.addEventListener("click", async () => {
       callTimer.classList.remove("hidden");
       timerInterval = setInterval(updateCallTimer, 1000);
 
-      // Start fresh call transcript
       anim.history = [];
       chatTranscript.innerHTML = "";
 
@@ -245,14 +239,10 @@ callToggleBtn.addEventListener("click", async () => {
       micBtn.classList.add("active-toggle");
       camBtn.classList.add("active-toggle");
 
-      // Collapse keyboard automatically on live call for unobstructed stage
-      textForm.classList.add("hidden");
-      keyboardToggleBtn.classList.remove("active-toggle");
-
       media.resumeListening();
       setTimeout(() => sendTurn("Hey Aria!", false), 650);
     } catch {
-      setCaption("assistant", "Please allow camera access in your browser to start the video call.");
+      appendMessage("assistant", "Please allow camera access in your browser to start the video call.");
     }
   } else {
     media.callActive = false;
@@ -275,10 +265,6 @@ callToggleBtn.addEventListener("click", async () => {
     camBtn.classList.remove("active-toggle");
     lookBtn.disabled = true;
     flipCamBtn.disabled = true;
-
-    // Re-open keyboard for text chat when call ends
-    textForm.classList.remove("hidden");
-    keyboardToggleBtn.classList.add("active-toggle");
 
     listeningState.textContent = "Call Ended";
     listeningState.classList.remove("active");
@@ -322,16 +308,15 @@ lookBtn.addEventListener("click", () => {
   sendTurn("Look at my camera right now and tell me what you see!", false);
 });
 
-keyboardToggleBtn.addEventListener("click", () => {
-  const isHidden = textForm.classList.toggle("hidden");
-  keyboardToggleBtn.classList.toggle("active-toggle", !isHidden);
+chatToggleBtn.addEventListener("click", () => {
+  const isHidden = leftChatPanel.classList.toggle("hidden");
+  chatToggleBtn.classList.toggle("active-toggle", !isHidden);
   if (!isHidden) textInput.focus();
 });
 
 clearChatBtn.addEventListener("click", () => {
   anim.history = [];
-  chatTranscript.innerHTML = '<div class="msg-line ai-line">Chat cleared.</div>';
-  setCaption("assistant", "Chat cleared—what's on your mind?");
+  chatTranscript.innerHTML = '<div class="msg-line ai-line">Chat cleared—what's on your mind?</div>';
   overflowMenu.classList.add("hidden");
 });
 
@@ -353,7 +338,7 @@ textInput.addEventListener("input", () => {
   }
 });
 
-// Memory & History Drawer
+// Saved Notes Drawer
 memoryDrawerBtn.addEventListener("click", () => {
   overflowMenu.classList.add("hidden");
   loadMemories();

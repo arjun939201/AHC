@@ -1,26 +1,6 @@
-# Aria — Live Face-to-Face AI Video Chat (v11)
+# Aria — Live Face-to-Face AI Video Chat (v12)
 
-Streamlined, mobile-first face-to-face AI video communicator powered by Groq (`openai/gpt-oss-120b` + vision auto-discovery), featuring a modular ES-module frontend, 4-state reactionary avatar behavior, live webcam face-tracking gaze, and flat backend architecture.
-
-## Project Structure
-```text
-├── backend/
-│   ├── main.py          # FastAPI routes, static mount & error handling
-│   ├── config.py        # Pydantic Settings environment loader
-│   ├── llm.py           # Groq model discovery, vision/text routing & JSON salvage
-│   └── memory.py        # SQLite WAL persistent notes store
-├── frontend/
-│   ├── index.html       # Clean 3-layer mobile call stage & thumb-zone dock
-│   ├── style.css        # GPU-optimized glassmorphic styling
-│   └── js/
-│       ├── avatar.js    # 60FPS reactionary 2D avatar & visibility battery guard
-│       ├── media.js     # Webcam 320x240 sampler, FaceDetector gaze & speech I/O
-│       └── main.js      # UI state, drawer log & API wiring
-├── tests/
-│   └── test_api.py      # Health & video-turn endpoint smoke tests
-├── render.yaml
-└── requirements.txt
-```
+Streamlined, mobile-first face-to-face AI video communicator powered by Groq (`openai/gpt-oss-120b` + vision auto-discovery), featuring a left-side scrollable chat & message panel, 4-state reactionary avatar behavior, live webcam face-tracking gaze, and package-collision-safe backend modules.
 
 ## Quick Deploy on Render (`arjun939201/AHC`)
 1. Extract this zip and upload all files to the root of your GitHub repository.

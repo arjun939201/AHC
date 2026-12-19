@@ -8,7 +8,7 @@
 </head>
 <body>
   <div class="call-viewport">
-    <!-- Layer 1: Minimal Top Bar -->
+    <!-- Top Bar -->
     <header class="hud-top">
       <div class="brand-chip">
         <span id="liveDot" class="dot offline"></span>
@@ -29,24 +29,43 @@
             </select>
           </label>
           <button id="toggleDebugBtn" class="menu-item" type="button">Telemetry: Off</button>
-          <button id="memoryDrawerBtn" class="menu-item" type="button">Notes &amp; Log</button>
+          <button id="memoryDrawerBtn" class="menu-item" type="button">Saved Notes</button>
           <button id="clearChatBtn" class="menu-item" type="button">Clear Chat</button>
         </div>
       </div>
     </header>
 
-    <!-- Layer 2: Full-Bleed Reactive Stage -->
+    <!-- Full-Bleed Reactive Stage -->
     <main class="stage-container">
       <canvas id="avatarCanvas"></canvas>
 
-      <!-- Optional Developer Telemetry Chips (Hidden by default) -->
+      <!-- Optional Telemetry Chips -->
       <div id="telemetryPills" class="state-pills hidden">
         <span class="state-chip">Mood: <strong id="emotionLabel">neutral</strong></span>
         <span class="state-chip">Gesture: <strong id="gestureLabel">idle</strong></span>
         <span id="latencyChip" class="state-chip hidden">Ping: <strong id="latencyLabel">--</strong></span>
       </div>
 
-      <!-- Draggable Selfie PiP -->
+      <!-- Left-Side Chat Dock: Scrollable History + Message Box -->
+      <section id="leftChatPanel" class="left-chat-panel" aria-label="Chat History and Message Input">
+        <div class="vision-row">
+          <span id="visionBadge" class="vision-pill">Camera: Ready</span>
+          <span id="listeningState" class="listen-pill">Standby</span>
+        </div>
+
+        <div id="chatTranscript" class="chat-transcript">
+          <div class="msg-line ai-line">Tap <strong>Call</strong> or send a message below to chat with Aria.</div>
+        </div>
+
+        <div id="liveSpeechPreview" class="live-speech-preview hidden"></div>
+
+        <form id="textForm" class="whisper-form">
+          <input id="textInput" type="text" placeholder="Type a message..." autocomplete="off" />
+          <button type="submit" class="dock-send-btn">Send</button>
+        </form>
+      </section>
+
+      <!-- Draggable Selfie PiP (Top-Right) -->
       <div id="selfiePip" class="selfie-pip">
         <video id="selfieVideo" autoplay playsinline muted></video>
         <div id="cameraOffPlaceholder" class="cam-placeholder">Cam Off</div>
@@ -55,26 +74,10 @@
           <button id="flipCamBtn" class="pip-mini-btn" type="button" disabled>Flip</button>
         </div>
       </div>
-
-      <!-- Clean 2-Line Live Caption Overlay -->
-      <div class="caption-card">
-        <div class="vision-row">
-          <span id="visionBadge" class="vision-pill">Camera: Ready</span>
-          <span id="listeningState" class="listen-pill">Standby</span>
-        </div>
-        <p id="liveCaption" class="live-caption">
-          Tap <strong>Call</strong> below or open the keyboard to chat with Aria.
-        </p>
-      </div>
     </main>
 
-    <!-- Layer 3: Thumb-Zone Call Dock + Collapsible Keyboard -->
+    <!-- Bottom Thumb-Zone Call Controls -->
     <footer class="control-dock">
-      <form id="textForm" class="whisper-form">
-        <input id="textInput" type="text" placeholder="Message Aria..." autocomplete="off" />
-        <button type="submit" class="dock-send-btn">Send</button>
-      </form>
-
       <div class="dock-buttons">
         <button id="callToggleBtn" class="dock-btn call-start" type="button">
           Call
@@ -92,32 +95,26 @@
           Look
         </button>
 
-        <button id="keyboardToggleBtn" class="dock-btn active-toggle" type="button" title="Toggle Keyboard">
-          Type
+        <button id="chatToggleBtn" class="dock-btn active-toggle" type="button" title="Toggle Left Chat Panel">
+          Chat
         </button>
       </div>
     </footer>
 
-    <!-- Slide-Over Drawer: Chat History + Saved Memory Notes -->
+    <!-- Slide-Over Saved Notes Drawer -->
     <aside id="memoryDrawer" class="memory-drawer hidden">
       <div class="drawer-header">
-        <h2>Chat &amp; Notes</h2>
+        <h2>Remembered Notes</h2>
         <button id="closeDrawerBtn" class="icon-btn" type="button">Close</button>
       </div>
-
-      <h3 class="drawer-section">Recent Conversation</h3>
-      <div id="chatTranscript" class="chat-transcript">
-        <div class="msg-line ai-line">Aria is ready whenever you are.</div>
-      </div>
-
-      <h3 class="drawer-section">Remembered Notes</h3>
+      <p class="drawer-sub">Persistent notes Aria remembers across calls:</p>
       <ul id="memoryList" class="memory-list">
         <li>No notes saved yet.</li>
       </ul>
       <button id="clearMemoryBtn" class="danger-btn" type="button">Clear Saved Notes</button>
     </aside>
 
-    <!-- Downscaled 320x240 Frame Sampler for Fast Vision Latency -->
+    <!-- Downscaled 320x240 Frame Sampler -->
     <canvas id="captureCanvas" width="320" height="240" style="display:none;"></canvas>
   </div>
 
