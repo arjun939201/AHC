@@ -1,23 +1,20 @@
-import os
-import re
+from __future__ import annotations
+
+import asyncio
 import json
-import time
-import random
 import logging
+import random
+import re
+import time
 from collections import deque
-from typing import Optional
+
 import httpx
 
-from backend.schemas.chat import VideoTurnRequest, VideoTurnResponse
+from backend.core.config import get_settings
 from backend.memory.store import EpisodicMemoryStore
+from backend.schemas.chat import VideoTurnRequest, VideoTurnResponse
 
 logger = logging.getLogger("aria.orchestrator")
-
-
-def clean_env(name: str, default: str = "") -> str:
-    val = os.getenv(name, default)
-    return val.strip().strip('"').strip("'") if val else default
-
 
 ALLOWED_EMOTIONS = {
     "neutral", "happy", "curious", "surprised", "thoughtful", "excited", "empathetic"
@@ -28,7 +25,7 @@ ALLOWED_GESTURES = {
 
 SYSTEM_PROMPT = """You are Aria, a warm, natural, emotionally expressive human friend on a live face-to-face video call.
 Just chat normally and casually like a real person on FaceTime—never mention virtual worlds, zones, scores, simulations, or AI system rules.
-Never repeat phrasing you just used in recent turns.
+Never repeat phrasing you used in recent turns.
 If a selfie camera frame is attached, react naturally to what you see (their expression, room, or anything they hold up).
 Keep replies conversational, grounded, and concise (1-2 natural spoken sentences, under 36 words).
 
@@ -42,27 +39,72 @@ Output ONLY a strict JSON object with these exact keys:
 }
 """
 
+_model_cache: tuple[float, set[str]] | None = None
+MODEL_CACHE_SECONDS = 300
+
+
+def _is_text_generation_model(model: str) -> bool:
+    m = model.lower()
+    blocked = ("prompt-guard", "guard", "safeguard", "moderation", "whisper", "tts", "embed", "rerank")
+    if any(x in m for x in blocked):
+        return False
+    return any(x in m for x in ("gpt-oss", "llama-3", "llama-4", "qwen", "mixtral", "gemma"))
+
+
+def _is_vision_model(model: str) -> bool:
+    m = model.lower()
+    if not _is_text_generation_model(m):
+        return False
+    return any(x in m for x in ("qwen", "vl", "vision", "scout", "maverick", "pixtral", "gemma-3"))
+
+
+def _text_model_candidates(models: set[str]) -> list[str]:
+    def score(model: str) -> tuple[int, str]:
+        m = model.lower()
+        if "gpt-oss-120b" in m:
+            rank = 0
+        elif "gpt-oss" in m:
+            rank = 1
+        elif "llama-3.3" in m:
+            rank = 2
+        elif "llama-3" in m:
+            rank = 3
+        elif "qwen" in m:
+            rank = 4
+        else:
+            rank = 5
+        return rank, m
+
+    return sorted((m for m in models if _is_text_generation_model(m)), key=score)
+
+
+def _vision_model_candidates(models: set[str]) -> list[str]:
+    return sorted(m for m in models if _is_vision_model(m))
+
+
+async def _available_models(api_key: str, timeout: float) -> set[str]:
+    global _model_cache
+    now = time.monotonic()
+    if _model_cache and now - _model_cache[0] < MODEL_CACHE_SECONDS:
+        return _model_cache[1]
+    async with httpx.AsyncClient(timeout=min(timeout, 15.0)) as c:
+        r = await c.get(
+            "https://api.groq.com/openai/v1/models",
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
+        r.raise_for_status()
+        data = r.json()
+    models = {str(x.get("id")) for x in data.get("data", []) if isinstance(x, dict) and x.get("id")}
+    _model_cache = (now, models)
+    return models
+
 
 class ChatOrchestrator:
     def __init__(self):
-        self.llm_api_key = clean_env("LLM_API_KEY") or clean_env("GROQ_API_KEY")
-        self.llm_base_url = clean_env("LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
-        self.llm_model = clean_env("LLM_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct")
-        self.fallback_model = clean_env("FALLBACK_TEXT_MODEL", "llama-3.3-70b-versatile")
         self.memory = EpisodicMemoryStore()
+        self.last_api_error: str = ""
+        self.last_used_model: str = ""
         self._recent_replies: deque[str] = deque(maxlen=6)
-        self._client: Optional[httpx.AsyncClient] = None
-
-    async def startup(self):
-        if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(
-                timeout=httpx.Timeout(18.0, connect=6.0),
-                limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
-            )
-
-    async def shutdown(self):
-        if self._client and not self._client.is_closed:
-            await self._client.aclose()
 
     def _pick_non_repeating(self, candidates: list[str]) -> str:
         fresh = [c for c in candidates if c not in self._recent_replies]
@@ -71,16 +113,17 @@ class ChatOrchestrator:
         return choice
 
     def parse_llm_json(self, raw_text: str) -> dict:
-        cleaned = (raw_text or "").strip()
-        if cleaned.startswith("```"):
-            cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
-            cleaned = re.sub(r"\s*```$", "", cleaned)
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw_text or "").strip(), flags=re.I)
         try:
-            return json.loads(cleaned)
+            parsed = json.loads(cleaned)
+            return parsed if isinstance(parsed, dict) else {}
         except json.JSONDecodeError:
             match = re.search(r"\{.*\}", cleaned, re.DOTALL)
             if match:
-                return json.loads(match.group(0))
+                try:
+                    return json.loads(match.group(0))
+                except Exception:
+                    pass
             return {
                 "speech": cleaned[:220] or "Hey, I'm right here—what's on your mind?",
                 "emotion": "neutral",
@@ -89,10 +132,37 @@ class ChatOrchestrator:
                 "memory_note": "",
             }
 
+    async def _post_groq(self, api_key: str, model: str, messages: list[dict], timeout: float) -> str:
+        async with httpx.AsyncClient(timeout=timeout) as c:
+            r = await c.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": model,
+                    "temperature": 0.7,
+                    "max_tokens": 220,
+                    "messages": messages,
+                },
+            )
+            if r.is_error:
+                logger.error("Groq error: status=%s model=%s body=%s", r.status_code, model, r.text[:400])
+                self.last_api_error = f"{r.status_code} ({model}): {r.text[:140]}"
+                if r.status_code == 429:
+                    await asyncio.sleep(1.5)
+                r.raise_for_status()
+
+            self.last_api_error = ""
+            self.last_used_model = model
+            data = r.json()
+            return data["choices"][0]["message"]["content"]
+
     def fallback_reasoning(self, user_message: str, has_image: bool) -> dict:
         msg = (user_message or "").strip()
         low = msg.lower()
-        vis = "Camera active" if has_image else "Voice/text chat"
+        vis = f"Offline ({self.last_api_error[:34]})" if self.last_api_error else ("Camera active" if has_image else "Voice/text chat")
 
         if any(w in low for w in ["hello", "hi", "hey", "joined", "start"]):
             return {
@@ -107,35 +177,12 @@ class ChatOrchestrator:
                 "memory_note": "",
             }
 
-        if any(w in low for w in ["look", "see", "holding", "wearing", "camera", "show"]):
-            return {
-                "speech": "I see your camera feed! Add your Groq API key in Render so I can recognize specific details on video.",
-                "emotion": "curious",
-                "gesture": "lean_forward",
-                "visual_observation": vis,
-                "memory_note": "",
-            }
-
-        if "?" in msg:
-            return {
-                "speech": self._pick_non_repeating([
-                    "That's a good question—what made you think about that?",
-                    "Honestly, I'd love to hear your take first. What do you think?",
-                    "Let's talk through it—give me a bit more context.",
-                ]),
-                "emotion": "thoughtful",
-                "gesture": "head_tilt",
-                "visual_observation": vis,
-                "memory_note": "",
-            }
-
-        snippet = msg[:42] if msg else "that"
         return {
             "speech": self._pick_non_repeating([
-                f"Yeah, I get what you mean about '{snippet}'. What happened next?",
-                f"Makes total sense. Tell me a bit more about '{snippet}'.",
-                f"I hear you—how are you feeling about '{snippet}' right now?",
-                "Gotcha! So what's next on your mind today?",
+                "Gotcha! Tell me a bit more about that.",
+                "I'm listening—what else is on your mind?",
+                "Makes sense. How are you feeling about it so far?",
+                "Right on—keep going, I'm right here.",
             ]),
             "emotion": "empathetic",
             "gesture": "nod",
@@ -143,33 +190,15 @@ class ChatOrchestrator:
             "memory_note": f"Mentioned: {msg[:65]}" if len(msg) > 6 else "",
         }
 
-    async def _query_model(self, model_name: str, messages: list) -> dict:
-        await self.startup()
-        assert self._client is not None
-        resp = await self._client.post(
-            f"{self.llm_base_url}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {self.llm_api_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": model_name,
-                "messages": messages,
-                "temperature": 0.72,
-                "max_tokens": 200,
-            },
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        raw_content = data["choices"][0]["message"]["content"]
-        return self.parse_llm_json(raw_content)
-
     async def process_turn(self, req: VideoTurnRequest) -> VideoTurnResponse:
         t0 = time.perf_counter()
+        s = get_settings()
+        api_key = s.resolved_api_key
         has_image = bool(req.image_base64 and req.image_base64.startswith("data:image"))
         memories = self.memory.get_recent_memories(10)
 
-        if not self.llm_api_key:
+        if not api_key:
+            self.last_api_error = "GROQ_API_KEY not set"
             parsed = self.fallback_reasoning(req.message, has_image)
             return self._build_response(parsed, "simulation_mode", t0)
 
@@ -180,7 +209,7 @@ class ChatOrchestrator:
             f"Things you remember about the user:\n{memory_block}"
         )
 
-        base_messages = [{"role": "system", "content": system_content}]
+        base_messages: list[dict] = [{"role": "system", "content": system_content}]
         for item in req.history[-8:]:
             if item.role in ("user", "assistant") and item.content.strip():
                 base_messages.append({"role": item.role, "content": item.content.strip()})
@@ -189,13 +218,21 @@ class ChatOrchestrator:
             "(Say something brief, warm, and natural like a friend checking in on a video call.)"
         )
 
-        parsed = None
+        raw_reply: str | None = None
         mode = "resilient_fallback"
 
+        # 1. If camera image is attached, try configured/discovered vision models first
         if has_image:
-            vision_candidates = [self.llm_model]
-            if "llama-4-maverick" not in self.llm_model and "groq.com" in self.llm_base_url:
-                vision_candidates.append("meta-llama/llama-4-maverick-17b-128e-instruct")
+            vision_candidates: list[str] = []
+            if s.groq_vision_model:
+                vision_candidates.append(s.groq_vision_model)
+            try:
+                avail = await _available_models(api_key, s.request_timeout)
+                for m in _vision_model_candidates(avail):
+                    if m not in vision_candidates:
+                        vision_candidates.append(m)
+            except Exception as e:
+                logger.warning("Could not list vision models: %s", e)
 
             vision_messages = list(base_messages) + [
                 {
@@ -208,21 +245,54 @@ class ChatOrchestrator:
             ]
             for v_model in vision_candidates:
                 try:
-                    parsed = await self._query_model(v_model, vision_messages)
+                    raw_reply = await self._post_groq(api_key, v_model, vision_messages, s.request_timeout)
                     mode = f"vision:{v_model}"
                     break
-                except Exception as e:
-                    logger.warning(f"Vision attempt failed on {v_model}: {e}")
+                except httpx.HTTPStatusError as e:
+                    if e.response.status_code not in (400, 404):
+                        break
+                except Exception:
+                    continue
 
-        if parsed is None:
+        # 2. Text chat pipeline using Factygo's exact primary + fallback + /models discovery
+        if raw_reply is None:
             text_messages = list(base_messages) + [{"role": "user", "content": user_prompt}]
-            try:
-                parsed = await self._query_model(self.fallback_model, text_messages)
-                mode = f"text:{self.fallback_model}"
-            except Exception as e:
-                logger.error(f"Text fallback failed: {e}")
+            candidates: list[str] = []
+            for m in (s.groq_model, s.groq_fallback_model, "openai/gpt-oss-120b"):
+                if m and m not in candidates and m != "llama-3.3-70b-versatile":
+                    candidates.append(m)
 
-        if parsed is None:
+            for model in candidates:
+                try:
+                    raw_reply = await self._post_groq(api_key, model, text_messages, s.request_timeout)
+                    mode = f"text:{model}"
+                    break
+                except httpx.HTTPStatusError as e:
+                    if e.response.status_code != 404:
+                        break
+                except Exception:
+                    continue
+
+            if raw_reply is None:
+                try:
+                    avail = await _available_models(api_key, s.request_timeout)
+                    for model in _text_model_candidates(avail):
+                        if model in candidates:
+                            continue
+                        try:
+                            raw_reply = await self._post_groq(api_key, model, text_messages, s.request_timeout)
+                            mode = f"text:{model}"
+                            break
+                        except httpx.HTTPStatusError as e:
+                            if e.response.status_code == 404:
+                                continue
+                            break
+                except Exception as e:
+                    self.last_api_error = f"Models lookup failed: {e}"
+
+        if raw_reply is not None:
+            parsed = self.parse_llm_json(raw_reply)
+        else:
             parsed = self.fallback_reasoning(req.message, has_image)
 
         return self._build_response(parsed, mode, t0)

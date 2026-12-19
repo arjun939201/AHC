@@ -1,10 +1,10 @@
 import logging
-from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 
+from backend.core.config import get_settings
 from backend.schemas.chat import VideoTurnRequest, VideoTurnResponse
 from backend.core.orchestrator import ChatOrchestrator
 
@@ -14,21 +14,13 @@ logging.basicConfig(
 )
 logger = logging.getLogger("aria.server")
 
+settings = get_settings()
 orchestrator = ChatOrchestrator()
 
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    await orchestrator.startup()
-    yield
-    await orchestrator.shutdown()
-
-
 app = FastAPI(
-    title="Aria — Face-to-Face AI Human Communicator",
-    version="7.0.0",
+    title=settings.app_name,
+    version=settings.app_version,
     docs_url="/api/docs",
-    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -42,12 +34,14 @@ app.add_middleware(
 
 @app.get("/api/health")
 def health():
+    s = get_settings()
     return {
         "status": "ok",
-        "version": "7.0.0",
-        "llm_configured": bool(orchestrator.llm_api_key),
-        "vision_model": orchestrator.llm_model,
-        "fallback_model": orchestrator.fallback_model,
+        "version": s.app_version,
+        "llm_configured": bool(s.resolved_api_key),
+        "groq_model": s.groq_model,
+        "last_used_model": orchestrator.last_used_model,
+        "last_api_error": orchestrator.last_api_error,
         "memory_count": len(orchestrator.memory.get_recent_memories(50)),
     }
 
